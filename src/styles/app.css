@@ -406,6 +406,17 @@ input {
   border-radius: 6px;
   background: var(--bg-subtle);
   color: var(--ink-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.stage-card .card-top-row {
+  align-items: flex-start;
+}
+
+.stage-card h2 {
+  font-size: 17.5px;
+  line-height: 1.35;
 }
 
 .tag-row {
