@@ -1,4 +1,11 @@
-import type { DifficultyInfo, FieldInfo, LevelInfo } from '../types/physics';
+import type {
+  Direction8,
+  FieldInfo,
+  ForceKind,
+  LevelInfo,
+  ProblemType,
+  ProblemTypeMeta,
+} from '../types/physics';
 
 export const LEVELS: LevelInfo[] = [
   {
@@ -18,8 +25,8 @@ export const LEVELS: LevelInfo[] = [
   {
     id: 'high',
     label: '高校生',
-    subtitle: '力学の基礎と実験検証（MVP）',
-    description: '斜面・水平投射・力のつり合いを、予想・作図・関係式・条件変更の4段階で体感します。',
+    subtitle: '高校物理・力学コース（MVP対象）',
+    description: '斜面・放物運動・張力と滑車を、選択・数値実験・力の向き指定・関係式・条件検証で進めます。',
     available: true,
   },
   {
@@ -36,9 +43,9 @@ export const FIELDS: FieldInfo[] = [
     id: 'mechanics',
     label: '力学',
     enLabel: 'Mechanics',
-    description: '力と運動の法則を、ベクトル作図と2D物理シミュレーションで実験します。',
+    description: 'コース進行形式で、斜面・放物運動・張力と滑車の法則を2D実験で攻略します。',
     available: true,
-    icon: '→',
+    icon: 'F=ma',
   },
   {
     id: 'thermodynamics',
@@ -46,7 +53,7 @@ export const FIELDS: FieldInfo[] = [
     enLabel: 'Thermodynamics',
     description: '気体の状態変化や熱エネルギーの移動をピストン実験で観察します。',
     available: false,
-    icon: 'ΔT',
+    icon: 'PV',
   },
   {
     id: 'waves',
@@ -54,7 +61,7 @@ export const FIELDS: FieldInfo[] = [
     enLabel: 'Waves',
     description: '波の重ね合わせ・定常波・ドップラー効果をリアルタイム波形で検証します。',
     available: false,
-    icon: '∿',
+    icon: 'v=fL',
   },
   {
     id: 'electromagnetism',
@@ -62,7 +69,7 @@ export const FIELDS: FieldInfo[] = [
     enLabel: 'Electromagnetism',
     description: '電場・磁場中の荷電粒子の運動や電磁誘導を可視化します。',
     available: false,
-    icon: '⚡',
+    icon: 'E/B',
   },
   {
     id: 'optics',
@@ -70,7 +77,7 @@ export const FIELDS: FieldInfo[] = [
     enLabel: 'Optics',
     description: '光の反射・屈折・レンズの結像を光線追跡で実験します。',
     available: false,
-    icon: '◈',
+    icon: 'n1/n2',
   },
   {
     id: 'atomic',
@@ -78,60 +85,69 @@ export const FIELDS: FieldInfo[] = [
     enLabel: 'Atomic Physics',
     description: '光電効果やエネルギー準位の遷移をモデル実験で確認します。',
     available: false,
-    icon: '◎',
+    icon: 'hf',
   },
   {
     id: 'other',
     label: 'その他',
     enLabel: 'Other',
-    description: '流体・天体運動など複合テーマの実験ステージを順次追加予定です。',
+    description: '流体・天体運動など複合テーマの実験コースを順次追加予定です。',
     available: false,
-    icon: '＋',
+    icon: '++',
   },
 ];
 
-export const DIFFICULTIES: DifficultyInfo[] = [
-  {
-    id: 'beginner',
-    label: '初級',
-    shortLabel: '観察・予想',
-    modeName: '現象の選択',
-    description: '動く方向や軌道を予想し、実際のシミュレーションと見比べて直感をつかみます。',
+export const PROBLEM_TYPE_META: Record<ProblemType, ProblemTypeMeta> = {
+  choice: {
+    type: 'choice',
+    label: '選択・予測',
+    shortLabel: '選択',
     accentColor: '#0E7490',
   },
-  {
-    id: 'intermediate',
-    label: '中級',
-    shortLabel: 'ベクトル作図',
-    modeName: '矢印の配置・調整',
-    description: '物体にはたらく力の矢印をキャンバス上に配置。誤った向きでもそのまま動きます。',
+  'numeric-sim': {
+    type: 'numeric-sim',
+    label: '数値シミュレーション',
+    shortLabel: '数値実験',
+    accentColor: '#7C3AED',
+  },
+  'vector-directions': {
+    type: 'vector-directions',
+    label: '力の向き全指定',
+    shortLabel: '向き指定',
     accentColor: '#2563EB',
   },
-  {
-    id: 'advanced',
-    label: '上級',
-    shortLabel: '式の構築',
-    modeName: '文字式パーツ組立',
-    description: '文字式パーツを並べて関係式を構築し、その式どおりに物体を動かして検証します。',
+  'formula-build': {
+    type: 'formula-build',
+    label: '関係式組み立て',
+    shortLabel: '関係式',
     accentColor: '#C2410C',
   },
-  {
-    id: 'challenge',
-    label: '発展',
-    shortLabel: '条件探索',
-    modeName: 'パラメータ実験',
-    description: '質量・角度・摩擦・初速度を変えて、滑り出し限界や着弾条件を探ります。',
+  'condition-predict': {
+    type: 'condition-predict',
+    label: '条件変更・考察',
+    shortLabel: '条件検証',
     accentColor: '#047857',
   },
-];
+};
 
-export const FORCE_COLORS = {
-  gravity: '#D9483B',
-  normal: '#2563EB',
-  friction: '#D97706',
-  appliedLeft: '#0891B2',
-  appliedRight: '#0D9488',
-  distractor: '#9333EA',
-  netForce: '#059669',
+export const FORCE_COLORS: Record<ForceKind | 'net' | 'velocity', string> = {
+  F_g: '#D9483B',
+  N_force: '#2563EB',
+  f_k: '#D97706',
+  F_ext: '#0D9488',
+  T: '#0891B2',
+  net: '#059669',
   velocity: '#0284C7',
-} as const;
+};
+
+export const DIRECTION_LABELS: Record<Direction8, { label: string; arrow: string; slopeLabel?: string }> = {
+  up: { label: '上', arrow: '↑' },
+  'up-right': { label: '右上', arrow: '↗', slopeLabel: '右上(斜面垂直)' },
+  right: { label: '右', arrow: '→' },
+  'down-right': { label: '右下', arrow: '↘', slopeLabel: '右下(斜面下向き)' },
+  down: { label: '下', arrow: '↓' },
+  'down-left': { label: '左下', arrow: '↙', slopeLabel: '左下(斜面押し込み)' },
+  left: { label: '左', arrow: '←' },
+  'up-left': { label: '左上', arrow: '↖', slopeLabel: '左上(斜面上向き)' },
+  none: { label: 'なし', arrow: '×' },
+};

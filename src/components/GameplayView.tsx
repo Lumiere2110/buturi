@@ -1,45 +1,55 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DIFFICULTIES } from '../data/catalog';
-import { getStageById } from '../data/stages';
-import { evaluateExperiment } from '../engine/evaluator';
+import { PROBLEM_TYPE_META } from '../data/catalog';
+import { getCourseById, getStageById } from '../data/stages';
+import { evaluateProblem } from '../engine/evaluator';
 import { evaluatePlayerFormula } from '../engine/formulaEvaluator';
-import { createInitialAnswer, getEffectivePhysicsParams } from '../engine/simulation';
+import { getNextCourse } from '../engine/progress';
+import { createInitialAnswer } from '../engine/simulation';
 import type {
-  DifficultyId,
+  CourseProgressState,
+  Direction8,
   EvaluationResult,
-  ForceVector,
+  ForceKind,
   PlayerAnswer,
   StageId,
-  VectorPaletteItem,
 } from '../types/physics';
 import { PhysicsCanvas } from './PhysicsCanvas';
-import { AdvancedFormulaPanel } from './answers/AdvancedFormulaPanel';
-import { BeginnerChoicePanel } from './answers/BeginnerChoicePanel';
-import { ChallengeParamsPanel } from './answers/ChallengeParamsPanel';
-import { IntermediateVectorPanel } from './answers/IntermediateVectorPanel';
+import { ChoicePanel } from './answers/ChoicePanel';
+import { ConditionPredictPanel } from './answers/ConditionPredictPanel';
+import { FormulaBuildPanel } from './answers/FormulaBuildPanel';
+import { NumericSimPanel } from './answers/NumericSimPanel';
+import { VectorDirectionsPanel } from './answers/VectorDirectionsPanel';
 
 interface GameplayViewProps {
   stageId: StageId;
-  difficultyId: DifficultyId;
-  clearedKeys: Set<string>;
-  onChangeDifficulty: (diff: DifficultyId) => void;
-  onMarkCleared: (stageId: StageId, diff: DifficultyId) => void;
-  onBackToStages: () => void;
+  courseId: string;
+  progress: CourseProgressState;
+  onMarkProblemCleared: (problemId: string) => void;
+  onMarkCourseCleared: (courseId: string) => void;
+  onGoToCourse: (courseId: string) => void;
+  onBackToMap: () => void;
 }
 
 export const GameplayView: React.FC<GameplayViewProps> = ({
   stageId,
-  difficultyId,
-  clearedKeys,
-  onChangeDifficulty,
-  onMarkCleared,
-  onBackToStages,
+  courseId,
+  progress,
+  onMarkProblemCleared,
+  onMarkCourseCleared,
+  onGoToCourse,
+  onBackToMap,
 }) => {
   const stage = useMemo(() => getStageById(stageId), [stageId]);
-  const task = stage.tasks[difficultyId];
+  const course = useMemo(() => getCourseById(stageId, courseId), [stageId, courseId]);
+  const nextCourse = useMemo(() => getNextCourse(stage, courseId), [stage, courseId]);
 
-  const [answer, setAnswer] = useState<PlayerAnswer>(() => createInitialAnswer(task));
-  const [selectedVectorId, setSelectedVectorId] = useState<string | null>(null);
+  const [problemIdx, setProblemIdx] = useState(0);
+  const [solvedInRun, setSolvedInRun] = useState<Set<string>>(() => new Set());
+  const [courseClearedBanner, setCourseClearedBanner] = useState(false);
+
+  const problem = course.problems[problemIdx] ?? course.problems[0];
+
+  const [answer, setAnswer] = useState<PlayerAnswer>(() => createInitialAnswer(problem));
   const [simTime, setSimTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [hasSimulated, setHasSimulated] = useState(false);
@@ -51,27 +61,25 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
   const rafRef = useRef<number | null>(null);
   const lastFrameRef = useRef<number | null>(null);
 
-  // Compute max duration dynamically (for projectile height changes in Challenge mode)
-  const maxTime = useMemo(() => {
-    if (stageId === 'projectile-motion') {
-      const p = getEffectivePhysicsParams(task, answer);
-      const tFall = Math.sqrt((2 * p.launchHeight) / p.gravity);
-      return Math.max(task.physics.durationSec, Number((tFall + 0.14).toFixed(2)));
-    }
-    return task.physics.durationSec;
-  }, [stageId, task, answer]);
-
-  // Reset state whenever stage or difficulty changes
+  // Reset course-level state when switching courses
   useEffect(() => {
-    setAnswer(createInitialAnswer(task));
-    setSelectedVectorId(null);
+    setProblemIdx(0);
+    setSolvedInRun(new Set());
+    setCourseClearedBanner(false);
+  }, [stageId, courseId]);
+
+  // Reset per-problem state when problem changes
+  useEffect(() => {
+    setAnswer(createInitialAnswer(problem));
     setSimTime(0);
     setIsPlaying(false);
     setHasSimulated(false);
     setShowHint(false);
     setShowReferenceVectors(false);
     setEvaluation(null);
-  }, [stageId, difficultyId, task]);
+  }, [problem]);
+
+  const maxTime = problem.physics.durationSec;
 
   // Smooth requestAnimationFrame simulation loop
   useEffect(() => {
@@ -82,9 +90,7 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
     }
 
     const tick = (now: number) => {
-      if (lastFrameRef.current === null) {
-        lastFrameRef.current = now;
-      }
+      if (lastFrameRef.current === null) lastFrameRef.current = now;
       const dtSec = Math.min(0.05, (now - lastFrameRef.current) / 1000);
       lastFrameRef.current = now;
       const rate = slowMotion ? 0.25 : 1.0;
@@ -93,10 +99,22 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
         const next = prev + dtSec * rate;
         if (next >= maxTime) {
           setIsPlaying(false);
-          const result = evaluateExperiment(stageId, task, answer);
+          const result = evaluateProblem(stageId, problem, answer);
           setEvaluation(result);
           if (result.status === 'correct') {
-            onMarkCleared(stageId, difficultyId);
+            onMarkProblemCleared(problem.id);
+            setSolvedInRun((oldSet) => {
+              const updated = new Set(oldSet);
+              updated.add(problem.id);
+              const allDone = course.problems.every(
+                (p) => updated.has(p.id) || progress.clearedProblemIds.includes(p.id),
+              );
+              if (allDone) {
+                onMarkCourseCleared(course.id);
+                setCourseClearedBanner(true);
+              }
+              return updated;
+            });
           }
           return maxTime;
         }
@@ -110,21 +128,33 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, [isPlaying, slowMotion, maxTime, stageId, task, answer, difficultyId, onMarkCleared]);
+  }, [
+    isPlaying,
+    slowMotion,
+    maxTime,
+    stageId,
+    problem,
+    answer,
+    course,
+    progress.clearedProblemIds,
+    onMarkProblemCleared,
+    onMarkCourseCleared,
+  ]);
 
-  // Check if player can press "Simulate"
   const canSimulate = useMemo(() => {
-    if (task.config.mode === 'beginner') {
-      return Boolean(answer.selectedOptionId);
+    switch (problem.config.type) {
+      case 'choice':
+        return Boolean(answer.selectedOptionId);
+      case 'numeric-sim':
+        return answer.numericRawText.trim() !== '' && Number.isFinite(answer.numericValue);
+      case 'vector-directions':
+        return problem.config.slots.every((s) => Boolean(answer.vectorDirections[s.kind]));
+      case 'formula-build':
+        return evaluatePlayerFormula(answer.formulaTokenIds, problem.config).valid;
+      case 'condition-predict':
+        return Boolean(answer.conditionPredictionId);
     }
-    if (task.config.mode === 'intermediate') {
-      return answer.vectors.length > 0;
-    }
-    if (task.config.mode === 'advanced') {
-      return evaluatePlayerFormula(answer.formulaTokenIds, task.config).valid;
-    }
-    return true;
-  }, [task, answer]);
+  }, [problem, answer]);
 
   const handleRunSimulation = () => {
     setEvaluation(null);
@@ -134,7 +164,6 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
   };
 
   const handleReExperiment = () => {
-    // Keep player's current setup so they can tweak and re-test immediately!
     setIsPlaying(false);
     setSimTime(0);
     setHasSimulated(false);
@@ -144,20 +173,17 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
 
   const handleTogglePlay = () => {
     if (!hasSimulated) {
-      if (canSimulate) {
-        handleRunSimulation();
-      }
+      if (canSimulate) handleRunSimulation();
       return;
     }
     if (simTime >= maxTime - 0.01) {
       setSimTime(0);
       setIsPlaying(true);
     } else {
-      setIsPlaying((prev) => !prev);
+      setIsPlaying((p) => !p);
     }
   };
 
-  // Answer mutation helpers (automatically reset playback to t = 0 if edited)
   const mutateAnswer = (updater: (prev: PlayerAnswer) => PlayerAnswer) => {
     if (isPlaying || hasSimulated) {
       setIsPlaying(false);
@@ -169,89 +195,93 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
     setAnswer(updater);
   };
 
-  const handleTogglePaletteItem = (item: VectorPaletteItem) => {
-    mutateAnswer((prev) => {
-      const exists = prev.vectors.find((v) => v.kind === item.kind);
-      if (exists) {
-        setSelectedVectorId(null);
-        return { ...prev, vectors: prev.vectors.filter((v) => v.kind !== item.kind) };
-      }
-      const created: ForceVector = {
-        id: `vec-${item.kind}`,
-        kind: item.kind,
-        label: item.label,
-        symbol: item.symbol,
-        color: item.color,
-        angleDeg: item.defaultAngleDeg,
-        magnitude: item.defaultMagnitude,
-      };
-      setSelectedVectorId(created.id);
-      return { ...prev, vectors: [...prev.vectors, created] };
-    });
-  };
-
-  const handleUpdateVector = (
-    id: string,
-    patch: Partial<Pick<ForceVector, 'angleDeg' | 'magnitude'>>,
-  ) => {
-    mutateAnswer((prev) => ({
-      ...prev,
-      vectors: prev.vectors.map((v) => (v.id === id ? { ...v, ...patch } : v)),
-    }));
-  };
-
-  const handleRemoveVector = (id: string) => {
-    mutateAnswer((prev) => ({
-      ...prev,
-      vectors: prev.vectors.filter((v) => v.id !== id),
-    }));
-    if (selectedVectorId === id) setSelectedVectorId(null);
-  };
-
-  const currentDiffIndex = DIFFICULTIES.findIndex((d) => d.id === difficultyId);
-  const nextDifficulty =
-    currentDiffIndex >= 0 && currentDiffIndex < DIFFICULTIES.length - 1
-      ? DIFFICULTIES[currentDiffIndex + 1]
-      : null;
+  const typeMeta = PROBLEM_TYPE_META[problem.type];
+  const hasNextProblem = problemIdx < course.problems.length - 1;
 
   return (
     <main className="gameplay-shell">
       <div className="gameplay-topbar">
         <div className="stage-heading">
-          <button type="button" className="back-btn compact" onClick={onBackToStages}>
-            ← ステージ一覧
+          <button type="button" className="back-btn compact" onClick={onBackToMap}>
+            ← コースマップ
           </button>
-          <h1>{stage.title}</h1>
+          <h1>
+            {course.code}: {course.title}
+          </h1>
         </div>
 
-        <div className="difficulty-tabs" role="tablist" aria-label="難易度切り替え">
-          {DIFFICULTIES.map((diff) => {
-            const active = diff.id === difficultyId;
-            const cleared = clearedKeys.has(`${stageId}:${diff.id}`);
+        <div className="difficulty-tabs" role="tablist" aria-label="コース内の問題ステップ">
+          {course.problems.map((p, idx) => {
+            const active = idx === problemIdx;
+            const cleared =
+              solvedInRun.has(p.id) || progress.clearedProblemIds.includes(p.id);
+            const pMeta = PROBLEM_TYPE_META[p.type];
             return (
               <button
-                key={diff.id}
+                key={p.id}
                 type="button"
-                id={`tab-diff-${diff.id}`}
+                id={`tab-problem-${idx}`}
                 role="tab"
                 aria-selected={active}
                 className={`diff-tab ${active ? 'active' : ''}`}
-                onClick={() => onChangeDifficulty(diff.id)}
+                onClick={() => setProblemIdx(idx)}
               >
-                <span>{diff.label}</span>
-                <small>{diff.shortLabel}</small>
-                {cleared && <span className="tab-check" aria-label="クリア済">✓</span>}
+                <span>Q{idx + 1}</span>
+                <small>{pMeta.shortLabel}</small>
+                {cleared && (
+                  <span className="tab-check" aria-label="クリア済">
+                    ✓
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
       </div>
 
+      {/* Course Clear Celebration Banner */}
+      {courseClearedBanner && (
+        <section id="course-clear-banner" className="course-clear-banner" aria-live="polite">
+          <div className="clear-banner-text">
+            <span className="clear-star">★ COURSE CLEAR!</span>
+            <h2>
+              {course.code}「{course.title}」をクリアしました！
+            </h2>
+            <p>
+              {nextCourse
+                ? `${nextCourse.code}「${nextCourse.title}」が解放されました！`
+                : `ステージ「${stage.title}」の全コースを完全制覇しました！`}
+            </p>
+          </div>
+          <div className="clear-banner-actions">
+            {nextCourse ? (
+              <button
+                type="button"
+                id="btn-go-next-course"
+                className="next-btn"
+                onClick={() => onGoToCourse(nextCourse.id)}
+              >
+                次のコース（{nextCourse.code}）へ進む →
+              </button>
+            ) : (
+              <button
+                type="button"
+                id="btn-finish-world"
+                className="next-btn"
+                onClick={onBackToMap}
+              >
+                コースマップで達成を見る →
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       <div className="gameplay-grid">
         <div className="canvas-column">
           <PhysicsCanvas
             stageId={stageId}
-            task={task}
+            problem={problem}
             answer={answer}
             simTime={simTime}
             maxTime={maxTime}
@@ -259,9 +289,6 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
             hasSimulated={hasSimulated}
             slowMotion={slowMotion}
             showReferenceVectors={showReferenceVectors}
-            selectedVectorId={selectedVectorId}
-            onSelectVector={setSelectedVectorId}
-            onUpdateVector={handleUpdateVector}
             onTogglePlay={handleTogglePlay}
             onResetPlayback={() => {
               setIsPlaying(false);
@@ -280,21 +307,16 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
         <aside className="control-column" aria-label="課題と実験パネル">
           <section className="task-card">
             <div className="task-card-header">
-              <span
-                className="diff-pill"
-                style={{
-                  backgroundColor: DIFFICULTIES.find((d) => d.id === difficultyId)?.accentColor,
-                }}
-              >
-                {DIFFICULTIES.find((d) => d.id === difficultyId)?.label}
+              <span className="diff-pill" style={{ backgroundColor: typeMeta.accentColor }}>
+                Q{problemIdx + 1} / {typeMeta.label}
               </span>
-              <h2>{task.title}</h2>
+              <h2>{problem.title}</h2>
             </div>
 
-            <p className="task-prompt">{task.prompt}</p>
+            <p className="task-prompt">{problem.prompt}</p>
 
             <div className="conditions-strip">
-              {task.conditionsSummary.map((cond) => (
+              {problem.conditionsSummary.map((cond) => (
                 <span key={cond} className="condition-chip">
                   {cond}
                 </span>
@@ -310,14 +332,14 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
               >
                 {showHint ? 'ヒントを閉じる ▲' : '考え方のヒントを見る ▼'}
               </button>
-              {showHint && <div className="hint-box">{task.hint}</div>}
+              {showHint && <div className="hint-box">{problem.hint}</div>}
             </div>
           </section>
 
           <section className="answer-card">
-            {task.config.mode === 'beginner' && (
-              <BeginnerChoicePanel
-                config={task.config}
+            {problem.config.type === 'choice' && (
+              <ChoicePanel
+                config={problem.config}
                 selectedOptionId={answer.selectedOptionId}
                 disabled={isPlaying}
                 onSelect={(optId) =>
@@ -326,23 +348,39 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
               />
             )}
 
-            {task.config.mode === 'intermediate' && (
-              <IntermediateVectorPanel
-                stageId={stageId}
-                config={task.config}
-                vectors={answer.vectors}
-                selectedVectorId={selectedVectorId}
+            {problem.config.type === 'numeric-sim' && (
+              <NumericSimPanel
+                config={problem.config}
+                value={answer.numericValue}
+                rawText={answer.numericRawText}
                 disabled={isPlaying}
-                onTogglePaletteItem={handleTogglePaletteItem}
-                onSelectVector={setSelectedVectorId}
-                onUpdateVector={handleUpdateVector}
-                onRemoveVector={handleRemoveVector}
+                onChangeValue={(val, rawText) =>
+                  mutateAnswer((prev) => ({
+                    ...prev,
+                    numericValue: val,
+                    numericRawText: rawText,
+                  }))
+                }
               />
             )}
 
-            {task.config.mode === 'advanced' && (
-              <AdvancedFormulaPanel
-                config={task.config}
+            {problem.config.type === 'vector-directions' && (
+              <VectorDirectionsPanel
+                config={problem.config}
+                directions={answer.vectorDirections}
+                disabled={isPlaying}
+                onSetDirection={(kind: ForceKind, dir: Direction8) =>
+                  mutateAnswer((prev) => ({
+                    ...prev,
+                    vectorDirections: { ...prev.vectorDirections, [kind]: dir },
+                  }))
+                }
+              />
+            )}
+
+            {problem.config.type === 'formula-build' && (
+              <FormulaBuildPanel
+                config={problem.config}
                 tokenIds={answer.formulaTokenIds}
                 disabled={isPlaying}
                 onAddToken={(tokId) =>
@@ -357,39 +395,30 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
                     formulaTokenIds: prev.formulaTokenIds.filter((_, i) => i !== index),
                   }))
                 }
-                onClear={() =>
-                  mutateAnswer((prev) => ({ ...prev, formulaTokenIds: [] }))
-                }
+                onClear={() => mutateAnswer((prev) => ({ ...prev, formulaTokenIds: [] }))}
                 onResetPreset={() =>
                   mutateAnswer((prev) => ({
                     ...prev,
                     formulaTokenIds:
-                      task.config.mode === 'advanced' && task.config.presetTokens
-                        ? [...task.config.presetTokens]
+                      problem.config.type === 'formula-build' && problem.config.presetTokens
+                        ? [...problem.config.presetTokens]
                         : [],
                   }))
                 }
               />
             )}
 
-            {task.config.mode === 'challenge' && (
-              <ChallengeParamsPanel
-                config={task.config}
-                params={answer.params}
-                frictionEnabled={answer.frictionEnabled}
-                predictionOptionId={answer.predictionOptionId}
+            {problem.config.type === 'condition-predict' && (
+              <ConditionPredictPanel
+                config={problem.config}
+                conditionValue={answer.conditionValue}
+                predictionId={answer.conditionPredictionId}
                 disabled={isPlaying}
-                onChangeParam={(key, value) =>
-                  mutateAnswer((prev) => ({
-                    ...prev,
-                    params: { ...prev.params, [key]: value },
-                  }))
+                onChangeCondition={(val) =>
+                  mutateAnswer((prev) => ({ ...prev, conditionValue: val }))
                 }
-                onToggleFriction={(enabled) =>
-                  mutateAnswer((prev) => ({ ...prev, frictionEnabled: enabled }))
-                }
-                onSelectPrediction={(optId) =>
-                  mutateAnswer((prev) => ({ ...prev, predictionOptionId: optId }))
+                onSelectPrediction={(id) =>
+                  mutateAnswer((prev) => ({ ...prev, conditionPredictionId: id }))
                 }
               />
             )}
@@ -451,38 +480,38 @@ export const GameplayView: React.FC<GameplayViewProps> = ({
 
               <div className="explanation-box">
                 <div className="exp-rule">
-                  <span>物理モデル・期待される関係：</span>
-                  <code>{evaluation.expectedFormulaOrRule}</code>
+                  <span>物理法則・期待される関係：</span>
+                  <code>{evaluation.expectedRule}</code>
                 </div>
                 <p>{evaluation.reason}</p>
                 <div className="takeaway-line">ポイント：{evaluation.takeaway}</div>
               </div>
 
               <div className="result-footer">
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={handleReExperiment}
-                >
+                <button type="button" className="secondary-btn" onClick={handleReExperiment}>
                   ↺ 条件を変えて再実験
                 </button>
-                {nextDifficulty ? (
+                {hasNextProblem ? (
                   <button
                     type="button"
-                    id="btn-next-difficulty"
+                    id="btn-next-problem"
                     className="next-btn"
-                    onClick={() => onChangeDifficulty(nextDifficulty.id)}
+                    onClick={() => setProblemIdx((i) => i + 1)}
                   >
-                    次の難易度（{nextDifficulty.label}）へ →
+                    次の問題（Q{problemIdx + 2}）へ →
+                  </button>
+                ) : nextCourse && courseClearedBanner ? (
+                  <button
+                    type="button"
+                    id="btn-next-course-inline"
+                    className="next-btn"
+                    onClick={() => onGoToCourse(nextCourse.id)}
+                  >
+                    次のコース（{nextCourse.code}）へ →
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    id="btn-return-stages"
-                    className="next-btn"
-                    onClick={onBackToStages}
-                  >
-                    別のステージに挑戦 →
+                  <button type="button" className="next-btn" onClick={onBackToMap}>
+                    コースマップへ戻る →
                   </button>
                 )}
               </div>

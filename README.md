@@ -1,37 +1,42 @@
-# Buturi Lab — 物理学習2Dゲーム（シミュレーション実験型MVP）
+# Buturi Lab — 高校力学 2D物理学習ゲーム（コース進行・多形式実験対応）
 
-「物理現象の観察」「矢印作図・関係式の構築」「誤った仮説のまま2Dシミュレーションを動かして納得する体験」を重視した、ブラウザ動作の物理学習2DゲームMVPです。
-
-微積分・連立方程式・二次方程式などの難解な求解UIは扱わず、四則演算・公式構造・ベクトルの向きと大きさから物理法則を直感的に体感できます。
+高校物理の**力学分野**に特化した、ブラウザ動作の2D物理学習ゲームです。
+単なる選択クイズではなく、**数値入力・力の向き全指定・関係式組み立て・条件変更**をそのまま2D物理シミュレーションへ反映し、誤った仮説でも動かして「なぜズレたか」を体感できます。
 
 - **公開URL（GitHub Pages）**: https://lumiere2110.github.io/buturi/
+- **計算方針**: 四則演算・分数・小数・公式代入・関係式構築まで（微積分・連立方程式・二次方程式の求解UIなし）
+- **物理表記**: LaTeX 記法は UI に使わず、プレーン表記（`m`, `g`, `N`, `mu`, `v0`, `a`, `F_g`, `N_force`, `f_k`, `T`, `F_ext`）で統一
 
 ---
 
-## 主な特徴（実験ループ）
+## 主な機能
 
-1. **現象の提示**: 2Dキャンバス上に初期状態・角度・スケール・目標ゾーン・ゴースト軌道を表示
-2. **難易度別の操作（全4段階）**:
-   - **初級（観察・予想）**: 動きの方向や軌道を選択し、予想ゴーストと実際の運動を比較
-   - **中級（ベクトル作図）**: 重力・垂直抗力・摩擦力などをキャンバス上に配置し、先端ハンドルをドラッグして向き・大きさを調整
-   - **上級（式の構築）**: 文字式パーツ（`m`, `a`, `mg sinθ`, `f`, `=`, `×`, `+`, `-` など）を並べて関係式を構築
-   - **発展（条件探索）**: 傾斜角・摩擦係数・質量・初速度・高さなどを変更し、静止限界や着弾条件・質量依存性を実験で検証
-3. **誤った仮説のままシミュレーション実行**:
-   - 摩擦を逆向きに置くと逆に加速する、垂直抗力を忘れると斜面にめり込む、不要な前進力を置くとターゲットを飛び越すなど、**プレイヤーの入力をそのまま2D物理計算に反映**して動かします
-   - 再生 / 一時停止 / 最初へ / 0.25x スロー再生 / シークバー / 正解ベクトル重ね表示に対応
-4. **物理的意味に基づく判定と解説**:
-   - 数値の完全一致だけでなく、向き・符号・支配的な力の有無を許容範囲付きで評価し、「条件を変えて再実験」ですぐに微調整可能
+### 1. マリオ型コース進行システム
+- 各ステージ内にノード接続された **コースマップ（Course 1-1, 1-2, 1-3, 1-4...）** を用意
+- 初期状態は各ステージ最初のコースのみ解放、クリアすると次コースがアンロック
+- 各コースは2〜3問の多形式問題で構成され、全問クリアでコースクリア演出＋次コース遷移ボタンを表示
+- 進捗は `localStorage` に自動保存（開発・確認用デバッグ領域に「全コース解放トグル」「進捗リセット」を配置）
 
----
+### 2. 5種類の問題レパートリー（型安全ユニオン設計）
+同一コース内で同じ形式が連続しないように混在させています：
+1. **`choice`（選択・予測）**: 動きの方向や軌道を予想し、実体と予想ゴーストを比較
+2. **`numeric-sim`（数値シミュレーション）**: 質量 `m2`・動摩擦係数 `mu`・初速度 `v0` を数値入力し、安全クランプ（NaN / Infinity ガード）付きで2D物理エンジンへ直接反映（±5% または指定レンジ判定）
+3. **`vector-directions`（力の向き全指定）**: 候補の力（`F_g`, `N_force`, `f_k`, `F_ext`, `T`）すべてに8方向または「なし」を指定し、指定した向きの合力でそのままシミュレーション実行（各力の理由解説付き）
+4. **`formula-build`（関係式組み立て）**: パーツ（`m`, `a`, `F_g_para`, `f_k`, `T`, `=`, `+`, `-`, `×` 等）で式を組み、安全な再帰下降パーサー（`eval`不使用）で計算した値どおりに動かす
+5. **`condition-predict`（条件変更・考察）**: 摩擦 ON/OFF・傾斜角・質量などを切り替えて基準ゴーストと比較検証
 
-## 実装済みコンテンツ（MVP）
-
-- **学習レベル**: 高校生（MVP実装済み） / 小学生・中学生・大学生（準備中・MVP対象外）
-- **分野**: 力学（MVP実装済み） / 熱力学・波動・電磁気学・光学・原子物理・その他（準備中・MVP対象外）
-- **ステージ（各4難易度・計12実験）**:
-  1. **斜面上の物体**（必須ステージ）：動きの予想 / 3力の作図 / 斜面方向の運動方程式 / 滑り出し条件と質量依存性の探索
-  2. **水平投射・放物運動**：放物線軌道の予想 / 空中ではたらく力（慣性の理解） / 水平距離の式 / ターゲット着弾実験
-  3. **綱引き・合力のつり合い**：合力と加速の予想 / 合力 0 のつり合い作図 / 水平方向の運動方程式 / 目標ゾーンへの加速度制御
+### 3. 収録ステージ＆コース（全3ステージ・8コース・20問）
+- **W1. 斜面上の物体**（4コース）
+  - **Course 1-1（現象の観察）**: `choice` → `vector-directions`
+  - **Course 1-2（摩擦と力の分解）**: `vector-directions` → `choice` → `condition-predict`
+  - **Course 1-3（質量・条件の数値実験）**: `numeric-sim`（斜面＋滑車のおもり `m2`） → `condition-predict`（20°→45°）
+  - **Course 1-4（総合コース）**: `formula-build` → `vector-directions`（上向き押し上げ時の反転摩擦） → `numeric-sim`（目標ゾーン到達の `mu` 調整）
+- **W2. 放物運動**（2コース）
+  - **Course 2-1（水平投射の基本）**: `choice` → `vector-directions` → `numeric-sim`（初速度 `v0`）
+  - **Course 2-2（飛距離の法則）**: `formula-build` → `condition-predict`（質量変更）
+- **W3. 張力・プーリー**（2コース）
+  - **Course 3-1（定滑車とつり合い）**: `choice` → `vector-directions` → `numeric-sim`（つり合い質量 `m2`）
+  - **Course 3-2（張力と運動方程式）**: `formula-build` → `condition-predict`（質量差変更）
 
 ---
 
@@ -41,65 +46,49 @@
 buturi/
 ├── index.html
 ├── package.json
-├── tsconfig.json
 ├── vite.config.ts
-├── .github/workflows/pages.yml       # GitHub Pages 自動デプロイ
+├── .github/workflows/pages.yml
 └── src/
-    ├── main.tsx
-    ├── App.tsx                       # 5画面フロー管理・クリア進捗保存
-    ├── styles/
-    │   └── app.css                   # デザインシステム（Vanilla CSS）
-    ├── types/
-    │   └── physics.ts                # 学習・ステージ・ベクトル・式・判定の型定義
+    ├── App.tsx
+    ├── styles/app.css
+    ├── types/physics.ts                 # Stage / Course / 5種Problem / Progress 型定義
     ├── data/
-    │   ├── catalog.ts                # レベル・分野・難易度カタログ（MVP有効/準備中フラグ）
+    │   ├── catalog.ts                   # レベル・分野・問題タイプ・8方向定義
     │   └── stages/
-    │       ├── index.ts              # ステージレジストリ
-    │       ├── inclinedPlane.ts      # 斜面上の物体（4難易度）
-    │       ├── projectileMotion.ts   # 水平投射・放物運動（4難易度）
-    │       └── tugOfWar.ts           # 綱引き・合力のつり合い（4難易度）
+    │       ├── index.ts                 # ステージ＆コースレジストリ
+    │       ├── inclinedPlane.ts         # W1: 斜面上の物体（4コース）
+    │       ├── projectileMotion.ts      # W2: 放物運動（2コース）
+    │       └── pulleyTension.ts         # W3: 張力・プーリー（2コース）
     ├── engine/
-    │   ├── vectorMath.ts             # 2Dベクトル合成・角度正規化・スナップ計算
-    │   ├── formulaEvaluator.ts       # 安全な文字式パーサー＆評価器（eval不使用）
-    │   ├── simulation.ts             # 2D物理シミュレーション（正解軌道＋プレイヤー仮説軌道）
-    │   └── evaluator.ts              # 許容範囲付き物理判定＆誤答原因フィードバック
+    │   ├── vectorMath.ts                # NaN安全クランプ・8方向角度変換・ベクトル合成
+    │   ├── formulaEvaluator.ts          # 安全な文字式評価器
+    │   ├── progress.ts                  # マリオ型コースアンロック＆localStorage管理
+    │   ├── simulation.ts                # 2D物理シミュレーション（3ステージ×5問題形式）
+    │   ├── evaluator.ts                 # 許容誤差・方向理由解説付き判定エンジン
+    │   └── __tests__/
+    │       └── physicsEngine.test.ts    # Vitest 単体テスト
     └── components/
-        ├── HeaderNav.tsx             # ヘッダー・パンくずナビ・進捗カウンター
-        ├── SelectionFlow.tsx         # レベル→分野→ステージ→難易度 選択画面
-        ├── PhysicsCanvas.tsx         # 高DPI HTML5 Canvas・矢印ドラッグ編集・再生UI
-        ├── GameplayView.tsx          # 実験ワークスペース本体
+        ├── HeaderNav.tsx
+        ├── SelectionFlow.tsx
+        ├── CourseMapView.tsx            # SVGノード接続コースマップ＋デバッグバー
+        ├── PhysicsCanvas.tsx            # 高DPI Canvas（再生/停止/リセット/0.25xスロー/ゴースト）
+        ├── GameplayView.tsx             # マルチ問題コース進行＆クリア演出
         └── answers/
-            ├── BeginnerChoicePanel.tsx
-            ├── IntermediateVectorPanel.tsx
-            ├── AdvancedFormulaPanel.tsx
-            └── ChallengeParamsPanel.tsx
+            ├── ChoicePanel.tsx
+            ├── NumericSimPanel.tsx
+            ├── VectorDirectionsPanel.tsx
+            ├── FormulaBuildPanel.tsx
+            └── ConditionPredictPanel.tsx
 ```
 
 ---
 
-## ビルド・ローカル実行手順
-
-Node.js 20+ を用意し、以下を実行するだけで起動できます。
+## 起動・テスト・ビルド手順
 
 ```bash
 npm install
-npm run dev
+npm run dev        # ローカル開発サーバー起動
+npm test           # Vitest 物理演算・判定・解放ロジック単体テスト
+npm run typecheck  # TypeScript 型チェック
+npm run build      # 本番ビルド
 ```
-
-型チェック・本番ビルドの確認：
-
-```bash
-npm run typecheck
-npm run build
-npm run preview
-```
-
----
-
-## 今後の拡張方法（他分野・他ステージ追加）
-
-1. **新ステージの追加**:
-   - `src/data/stages/` に `StageDefinition` 型の新ファイルを作成し、`src/data/stages/index.ts` の `STAGES` 配列へ追加します。
-   - `src/engine/simulation.ts` と `src/components/PhysicsCanvas.tsx` に新しいシーン描画・運動モデルを追加します。
-2. **他レベル・他分野の解放**:
-   - `src/data/catalog.ts` の対象レベル（小学生・中学生・大学生）または分野（熱力学・波動・電磁気学など）の `available: true` を有効化し、対応するステージデータを紐付けるだけで選択フローに自動反映されます。

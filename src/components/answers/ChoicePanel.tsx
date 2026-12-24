@@ -1,14 +1,14 @@
 import React from 'react';
-import type { BeginnerConfig } from '../../types/physics';
+import type { ChoiceProblemConfig } from '../../types/physics';
 
-interface BeginnerChoicePanelProps {
-  config: BeginnerConfig;
+interface ChoicePanelProps {
+  config: ChoiceProblemConfig;
   selectedOptionId: string | null;
   disabled: boolean;
   onSelect: (optionId: string) => void;
 }
 
-export const BeginnerChoicePanel: React.FC<BeginnerChoicePanelProps> = ({
+export const ChoicePanel: React.FC<ChoicePanelProps> = ({
   config,
   selectedOptionId,
   disabled,

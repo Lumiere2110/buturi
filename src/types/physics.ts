@@ -9,18 +9,27 @@ export type FieldId =
   | 'atomic'
   | 'other';
 
-export type DifficultyId = 'beginner' | 'intermediate' | 'advanced' | 'challenge';
+export type StageId = 'inclined-plane' | 'projectile-motion' | 'pulley-tension';
 
-export type StageId = 'inclined-plane' | 'projectile-motion' | 'tug-of-war';
+export type ProblemType =
+  | 'choice'
+  | 'numeric-sim'
+  | 'vector-directions'
+  | 'formula-build'
+  | 'condition-predict';
 
-export type VectorKind =
-  | 'gravity'
-  | 'normal'
-  | 'friction'
-  | 'applied_left'
-  | 'applied_right'
-  | 'push_distractor'
-  | 'velocity';
+export type Direction8 =
+  | 'up'
+  | 'up-right'
+  | 'right'
+  | 'down-right'
+  | 'down'
+  | 'down-left'
+  | 'left'
+  | 'up-left'
+  | 'none';
+
+export type ForceKind = 'F_g' | 'N_force' | 'f_k' | 'F_ext' | 'T';
 
 export interface LevelInfo {
   id: LevelId;
@@ -39,12 +48,10 @@ export interface FieldInfo {
   icon: string;
 }
 
-export interface DifficultyInfo {
-  id: DifficultyId;
+export interface ProblemTypeMeta {
+  type: ProblemType;
   label: string;
   shortLabel: string;
-  modeName: string;
-  description: string;
   accentColor: string;
 }
 
@@ -53,49 +60,38 @@ export interface Vec2 {
   y: number;
 }
 
-/**
- * Vector placed by the player (or fixed by the stage) in math degrees:
- * 0° = right (+x), 90° = up (+y), 180° = left (-x), -90° (270°) = down (-y)
- */
-export interface ForceVector {
+export interface RenderedForceVector {
   id: string;
-  kind: VectorKind;
+  kind: ForceKind;
   label: string;
   symbol: string;
   color: string;
   angleDeg: number;
-  magnitude: number; // in Newtons (or m/s if velocity)
-  fixed?: boolean;
+  magnitude: number;
 }
 
-export interface VectorPaletteItem {
-  kind: VectorKind;
-  label: string;
-  symbol: string;
-  color: string;
-  defaultAngleDeg: number;
-  defaultMagnitude: number;
-  maxMagnitude: number;
-  isDistractor?: boolean;
-  description: string;
+export interface ScenePhysicsBase {
+  sceneVariant?: 'default' | 'ramp-pulley' | 'push-up-ramp';
+  gravity: number; // 10 m/s^2 for mental arithmetic clarity
+  mass: number;
+  mass2?: number; // counterweight mass for pulley scenes
+  rampAngleDeg?: number;
+  rampLength?: number;
+  frictionMu?: number;
+  frictionEnabled?: boolean;
+  externalForce?: number; // applied force magnitude (N)
+  launchHeight?: number;
+  launchSpeed?: number;
+  targetMin?: number;
+  targetMax?: number;
+  durationSec: number;
 }
 
-export interface ExpectedVectorRule {
-  kind: VectorKind;
-  label: string;
-  symbol: string;
-  color: string;
-  required: boolean; // false => distractor (should NOT be placed)
-  expectedAngleDeg?: number;
-  angleToleranceDeg?: number;
-  expectedMagnitude?: number;
-  magnitudeToleranceRatio?: number; // e.g., 0.35 => within ±35%
-  wrongDirectionHint?: string;
-  missingHint?: string;
-  distractorHint?: string;
-}
+// ============================================================================
+// 5 Problem Type Configs (Discriminated Union)
+// ============================================================================
 
-export interface BeginnerOption {
+export interface ChoiceOption {
   id: string;
   label: string;
   sublabel: string;
@@ -104,47 +100,58 @@ export interface BeginnerOption {
   wrongExplanation: string;
 }
 
-export interface FormulaToken {
-  id: string;
-  label: string;
-  type: 'variable' | 'operator' | 'number';
-  valueKey?: string;
+export interface ChoiceProblemConfig {
+  type: 'choice';
+  options: ChoiceOption[];
 }
 
-export interface ParameterControl {
-  key: string;
-  label: string;
+export interface NumericSimProblemConfig {
+  type: 'numeric-sim';
+  inputKey: 'm2' | 'mu' | 'v0' | 'm' | 'F_ext';
+  inputLabel: string;
   symbol: string;
   unit: string;
   min: number;
   max: number;
   step: number;
   defaultValue: number;
+  evaluationMode: 'tolerance-percent' | 'target-range';
+  expectedValue?: number;
+  tolerancePercent?: number; // e.g., 5 => ±5%
+  targetRangeMin?: number;
+  targetRangeMax?: number;
+  targetMetricLabel: string;
+  lowHint: string;
+  highHint: string;
 }
 
-export interface ChallengePredictionOption {
-  id: string;
+export interface ForceDirectionSlot {
+  kind: ForceKind;
   label: string;
-  isCorrect: boolean;
+  symbol: string;
+  color: string;
+  magnitude: number; // simulated force magnitude when player assigns a direction
+  expectedDirection: Direction8;
+  reason: string;
+  wrongHint: string;
 }
 
-export interface BeginnerConfig {
-  mode: 'beginner';
-  options: BeginnerOption[];
-}
-
-export interface IntermediateConfig {
-  mode: 'intermediate';
-  palette: VectorPaletteItem[];
-  fixedVectors: ForceVector[];
-  expectedRules: ExpectedVectorRule[];
-  referenceVectors: ForceVector[];
-  netForceExpectedAngleDeg?: number;
+export interface VectorDirectionsProblemConfig {
+  type: 'vector-directions';
+  slots: ForceDirectionSlot[];
+  useSlopeAlignedDiagonals?: boolean;
   expectEquilibrium?: boolean;
 }
 
-export interface AdvancedConfig {
-  mode: 'advanced';
+export interface FormulaToken {
+  id: string;
+  label: string;
+  category: 'variable' | 'operator' | 'number';
+  valueKey?: string;
+}
+
+export interface FormulaBuildProblemConfig {
+  type: 'formula-build';
   targetVariable: 'a' | 'x';
   positiveDirectionLabel: string;
   tokenBank: FormulaToken[];
@@ -154,7 +161,7 @@ export interface AdvancedConfig {
   expectedResult: number;
   resultUnit: string;
   tolerance: number;
-  acceptedPatterns: string[]; // normalized expression keys or evaluated rules
+  acceptedPatterns: string[];
   commonMistakes: {
     description: string;
     check: (tokens: string[], evaluated: number | null) => boolean;
@@ -162,78 +169,102 @@ export interface AdvancedConfig {
   }[];
 }
 
-export interface ChallengeConfig {
-  mode: 'challenge';
-  controls: ParameterControl[];
-  hasFrictionToggle?: boolean;
-  defaultFrictionEnabled?: boolean;
-  goalDescription: string;
+export interface ConditionControlOption {
+  label: string;
+  value: number | boolean;
+}
+
+export interface ConditionControl {
+  key: 'frictionEnabled' | 'rampAngleDeg' | 'mass' | 'mass2';
+  label: string;
+  symbol: string;
+  baselineValue: number | boolean;
+  targetTestValue: number | boolean;
+  options: ConditionControlOption[];
+}
+
+export interface ConditionPredictOption {
+  id: string;
+  label: string;
+  isCorrect: boolean;
+  wrongExplanation: string;
+}
+
+export interface ConditionPredictProblemConfig {
+  type: 'condition-predict';
+  control: ConditionControl;
   predictionQuestion: string;
-  predictionOptions: ChallengePredictionOption[];
+  options: ConditionPredictOption[];
 }
 
-export type DifficultyTaskConfig =
-  | BeginnerConfig
-  | IntermediateConfig
-  | AdvancedConfig
-  | ChallengeConfig;
+export type ProblemConfig =
+  | ChoiceProblemConfig
+  | NumericSimProblemConfig
+  | VectorDirectionsProblemConfig
+  | FormulaBuildProblemConfig
+  | ConditionPredictProblemConfig;
 
-export interface StagePhysicsBase {
-  gravity: number; // 10 m/s^2 for intuitive mental arithmetic
-  mass: number;
-  rampAngleDeg?: number;
-  rampLength?: number;
-  frictionMu?: number;
-  launchHeight?: number;
-  launchSpeed?: number;
-  leftForce?: number;
-  rightForce?: number;
-  targetMin?: number;
-  targetMax?: number;
-  durationSec: number;
-}
+// ============================================================================
+// Problem -> Course -> Stage Hierarchy
+// ============================================================================
 
-export interface StageTask {
-  difficulty: DifficultyId;
+export interface ProblemDefinition {
+  id: string;
+  type: ProblemType;
   title: string;
   prompt: string;
   hint: string;
   conditionsSummary: string[];
-  physics: StagePhysicsBase;
-  config: DifficultyTaskConfig;
+  physics: ScenePhysicsBase;
+  config: ProblemConfig;
+  expectedRuleDisplay: string;
   correctExplanation: string;
   keyTakeaway: string;
+}
+
+export interface CourseDefinition {
+  id: string; // e.g., "1-1", "1-2", "2-1"
+  code: string; // e.g., "Course 1-1"
+  stageId: StageId;
+  order: number;
+  title: string;
+  subtitle: string;
+  mapPos: { x: number; y: number }; // 0..100 normalized node coordinates on course map
+  problems: ProblemDefinition[];
 }
 
 export interface StageDefinition {
   id: StageId;
   fieldId: FieldId;
   levels: LevelId[];
+  worldNumber: number;
   title: string;
   subtitle: string;
   summary: string;
   tags: string[];
   accentColor: string;
-  tasks: Record<DifficultyId, StageTask>;
+  courses: CourseDefinition[];
 }
+
+// ============================================================================
+// Runtime Player Answer, Simulation Snapshot & Evaluation
+// ============================================================================
 
 export interface PlayerAnswer {
   selectedOptionId: string | null;
-  vectors: ForceVector[];
+  numericValue: number;
+  numericRawText: string;
+  vectorDirections: Partial<Record<ForceKind, Direction8>>;
   formulaTokenIds: string[];
-  params: Record<string, number>;
-  frictionEnabled: boolean;
-  predictionOptionId: string | null;
+  conditionValue: number | boolean | null;
+  conditionPredictionId: string | null;
 }
 
 export interface SimSamplePoint {
   t: number;
-  x: number; // world meters
-  y: number; // world meters
-  vx: number;
-  vy: number;
-  s?: number; // along-slope coordinate
-  angleDeg?: number;
+  x: number;
+  y: number;
+  s?: number;
 }
 
 export interface SimTelemetry {
@@ -247,17 +278,21 @@ export interface SimTelemetry {
   ay: number;
   netFx: number;
   netFy: number;
-  s?: number;
+  s?: number; // along-ramp position (m)
+  pulleyDelta?: number; // right weight downward displacement (m)
+  pulleyAngleRad?: number;
   slipped?: boolean;
-  hitTarget?: boolean;
   sankThroughSurface?: boolean;
   liftedOffSurface?: boolean;
   evaluatedFormulaValue?: number | null;
   formulaError?: string | null;
-  activeForces: ForceVector[];
-  trueForces: ForceVector[];
+  clampedInputValue?: number;
+  finalMetricValue?: number;
+  activeForces: RenderedForceVector[];
+  trueForces: RenderedForceVector[];
   ghostX: number;
   ghostY: number;
+  ghostPulleyDelta?: number;
   trail: SimSamplePoint[];
   ghostTrail: SimSamplePoint[];
 }
@@ -273,7 +308,13 @@ export interface EvaluationResult {
   headline: string;
   summary: string;
   checks: EvaluationCheckItem[];
-  expectedFormulaOrRule: string;
+  expectedRule: string;
   reason: string;
   takeaway: string;
+}
+
+export interface CourseProgressState {
+  clearedCourseIds: string[];
+  clearedProblemIds: string[];
+  unlockAllDebug: boolean;
 }

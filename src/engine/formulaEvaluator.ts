@@ -1,4 +1,4 @@
-import type { AdvancedConfig, FormulaToken } from '../types/physics';
+import type { FormulaBuildProblemConfig, FormulaToken } from '../types/physics';
 
 export interface FormulaEvalOutput {
   valid: boolean;
@@ -15,8 +15,7 @@ interface ParsedExprResult {
 }
 
 /**
- * Safe recursive-descent arithmetic evaluator for token arrays (no eval/Function).
- * Supports +, -, *, / and unary +/-.
+ * Safe recursive-descent arithmetic evaluator (never uses eval or Function).
  */
 function evaluateArithmeticTokens(
   tokens: FormulaToken[],
@@ -105,15 +104,15 @@ function evaluateArithmeticTokens(
     if (!tok) {
       return { ok: false, value: 0, error: '式が途中で終わっています。' };
     }
-    if (tok.type === 'number') {
+    if (tok.category === 'number') {
       consume();
       const num = Number(tok.label);
-      if (Number.isNaN(num)) {
+      if (!Number.isFinite(num)) {
         return { ok: false, value: 0, error: `数値「${tok.label}」を解釈できません。` };
       }
       return { ok: true, value: num };
     }
-    if (tok.type === 'variable') {
+    if (tok.category === 'variable') {
       consume();
       const key = tok.valueKey ?? tok.id;
       if (!(key in values)) {
@@ -160,10 +159,6 @@ function normalizeTokenKey(tok: FormulaToken): string {
   }
 }
 
-/**
- * Check if one side of the equation is a simple linear target term:
- * e.g. `a`, `m × a`, `a × m`, or `x`. Returns multiplier coefficient or null.
- */
 function extractTargetCoefficient(
   side: FormulaToken[],
   targetVar: 'a' | 'x',
@@ -174,24 +169,29 @@ function extractTargetCoefficient(
   }
   if (side.length === 3 && side[1].id === 'mul') {
     const [first, , third] = side;
-    if (first.id === targetVar && third.type === 'variable' && third.valueKey && third.valueKey in values) {
+    if (
+      first.id === targetVar &&
+      third.category === 'variable' &&
+      third.valueKey &&
+      third.valueKey in values
+    ) {
       return values[third.valueKey];
     }
-    if (third.id === targetVar && first.type === 'variable' && first.valueKey && first.valueKey in values) {
+    if (
+      third.id === targetVar &&
+      first.category === 'variable' &&
+      first.valueKey &&
+      first.valueKey in values
+    ) {
       return values[first.valueKey];
     }
   }
   return null;
 }
 
-/**
- * Evaluates a player-built symbolic formula for the stage's target variable (`a` or `x`).
- * Crucially, physically WRONG formulas (e.g. `m × a = mg sinθ + f`) still evaluate cleanly
- * so the 2D physics simulation can run with the player's faulty hypothesis!
- */
 export function evaluatePlayerFormula(
   tokenIds: string[],
-  config: AdvancedConfig,
+  config: FormulaBuildProblemConfig,
 ): FormulaEvalOutput {
   const tokenMap = new Map(config.tokenBank.map((t) => [t.id, t]));
   const tokens: FormulaToken[] = tokenIds
@@ -282,7 +282,7 @@ export function evaluatePlayerFormula(
       value: null,
       error:
         target === 'a'
-          ? '左辺は「m × a」または「a」の形にしてください。'
+          ? '左辺は「m × a」（または「m1 × a」「a」）の形にしてください。'
           : '左辺は「x」の形にしてください。',
       normalized,
       displayText,
@@ -301,6 +301,16 @@ export function evaluatePlayerFormula(
   }
 
   const solved = exprResult.value / coeff;
+  if (!Number.isFinite(solved)) {
+    return {
+      valid: false,
+      value: null,
+      error: '計算結果が発散しました。式を見直してください。',
+      normalized,
+      displayText,
+    };
+  }
+
   return {
     valid: true,
     value: Number(solved.toFixed(3)),

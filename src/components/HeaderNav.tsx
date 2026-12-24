@@ -1,18 +1,19 @@
 import React from 'react';
-import { DIFFICULTIES, FIELDS, LEVELS } from '../data/catalog';
-import { getStageById } from '../data/stages';
-import type { DifficultyId, FieldId, LevelId, StageId } from '../types/physics';
+import { FIELDS, LEVELS } from '../data/catalog';
+import { getCourseById, getStageById } from '../data/stages';
+import type { FieldId, LevelId, StageId } from '../types/physics';
 
-export type ScreenStep = 'level' | 'field' | 'stage' | 'difficulty' | 'play';
+export type ScreenStep = 'level' | 'field' | 'stage' | 'course-map' | 'play';
 
 interface HeaderNavProps {
   step: ScreenStep;
   levelId: LevelId | null;
   fieldId: FieldId | null;
   stageId: StageId | null;
-  difficultyId: DifficultyId | null;
-  clearedCount: number;
-  totalCount: number;
+  courseId: string | null;
+  clearedCourseCount: number;
+  totalCourseCount: number;
+  unlockAllDebug: boolean;
   onNavigate: (target: ScreenStep) => void;
 }
 
@@ -21,15 +22,16 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   levelId,
   fieldId,
   stageId,
-  difficultyId,
-  clearedCount,
-  totalCount,
+  courseId,
+  clearedCourseCount,
+  totalCourseCount,
+  unlockAllDebug,
   onNavigate,
 }) => {
   const levelLabel = LEVELS.find((l) => l.id === levelId)?.label;
   const fieldLabel = FIELDS.find((f) => f.id === fieldId)?.label;
   const stageLabel = stageId ? getStageById(stageId).title : null;
-  const diffLabel = DIFFICULTIES.find((d) => d.id === difficultyId)?.label;
+  const courseCode = stageId && courseId ? getCourseById(stageId, courseId).code : null;
 
   return (
     <header className="app-header">
@@ -59,7 +61,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
           </span>
           <span className="brand-text">
             <strong>Buturi Lab</strong>
-            <span>物理シミュレーション実験</span>
+            <span>高校力学コース・2D実験室</span>
           </span>
         </button>
 
@@ -103,20 +105,27 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
               <span className="crumb-sep">/</span>
               <button
                 type="button"
-                className={`crumb ${step === 'difficulty' ? 'current' : ''}`}
-                onClick={() => onNavigate('difficulty')}
+                className={`crumb ${step === 'course-map' ? 'current' : ''}`}
+                onClick={() => onNavigate('course-map')}
               >
-                {diffLabel ? `4. ${diffLabel}` : '4. 難易度'}
+                {courseCode ? `${courseCode}` : '4. コースマップ'}
               </button>
             </>
           )}
         </nav>
 
-        <div className="progress-pill" title="クリア済み実験数">
-          <span className="progress-label">実験クリア</span>
-          <strong>
-            {clearedCount} / {totalCount}
-          </strong>
+        <div className="header-right-badges">
+          {unlockAllDebug && (
+            <span className="debug-active-pill" title="デバッグ全解放モード中">
+              DEBUG 全解放
+            </span>
+          )}
+          <div className="progress-pill" title="クリア済みコース数">
+            <span className="progress-label">コース攻略</span>
+            <strong>
+              {clearedCourseCount} / {totalCourseCount}
+            </strong>
+          </div>
         </div>
       </div>
     </header>

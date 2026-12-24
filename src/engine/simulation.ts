@@ -1,18 +1,23 @@
 import { FORCE_COLORS } from '../data/catalog';
 import type {
-  ForceVector,
   PlayerAnswer,
+  ProblemDefinition,
+  RenderedForceVector,
   SimSamplePoint,
   SimTelemetry,
   StageId,
-  StageTask,
 } from '../types/physics';
 import { evaluatePlayerFormula } from './formulaEvaluator';
-import { clamp, degToRad, polarToVec, sumForceVectors } from './vectorMath';
+import {
+  degToRad,
+  directionToAngleDeg,
+  safeClamp,
+  sumRenderedForces,
+} from './vectorMath';
 
 /**
- * Helper to convert a position along the inclined plane (`s` meters from top-left)
- * and perpendicular offset (`perp` meters out of slope) into world `(x, y)` meters.
+ * Convert ramp-local coordinates (`s` meters from top-left along ramp,
+ * `perp` meters perpendicular out of ramp) into world meters `(x, y)`.
  */
 export function rampToWorld(
   s: number,
@@ -20,246 +25,329 @@ export function rampToWorld(
   rampAngleDeg: number,
   rampLength: number,
 ): { x: number; y: number } {
-  const rad = degToRad(rampAngleDeg);
-  const topX = 0.6;
-  const topY = rampLength * Math.sin(rad) + 0.3;
-  // Down-slope unit: (cos θ, -sin θ), Normal unit: (sin θ, cos θ)
-  const x = topX + s * Math.cos(rad) + perp * Math.sin(rad);
-  const y = topY - s * Math.sin(rad) + perp * Math.cos(rad);
-  return { x, y };
+  const theta = safeClamp(rampAngleDeg, 5, 75, 30);
+  const rad = degToRad(theta);
+  const topX = 0.85;
+  const topY = rampLength * Math.sin(rad) + 0.35;
+  return {
+    x: topX + s * Math.cos(rad) + perp * Math.sin(rad),
+    y: topY - s * Math.sin(rad) + perp * Math.cos(rad),
+  };
 }
 
-function getTrueInclinedForces(
+export function getSanitizedNumericInput(
+  problem: ProblemDefinition,
+  answer: PlayerAnswer,
+): number {
+  if (problem.config.type !== 'numeric-sim') return 0;
+  const cfg = problem.config;
+  return safeClamp(answer.numericValue, cfg.min, cfg.max, cfg.defaultValue);
+}
+
+export function buildVectorsFromDirections(
+  problem: ProblemDefinition,
+  answer: PlayerAnswer,
+  rampAngleDeg = 30,
+): RenderedForceVector[] {
+  if (problem.config.type !== 'vector-directions') return [];
+  const cfg = problem.config;
+  const list: RenderedForceVector[] = [];
+
+  for (const slot of cfg.slots) {
+    const chosen = answer.vectorDirections[slot.kind];
+    if (!chosen || chosen === 'none') continue;
+    const angleDeg = directionToAngleDeg(
+      chosen,
+      rampAngleDeg,
+      Boolean(cfg.useSlopeAlignedDiagonals),
+    );
+    if (angleDeg === null) continue;
+    list.push({
+      id: `player-${slot.kind}`,
+      kind: slot.kind,
+      label: slot.label,
+      symbol: slot.symbol,
+      color: slot.color,
+      angleDeg,
+      magnitude: safeClamp(slot.magnitude, 0, 100, 10),
+    });
+  }
+  return list;
+}
+
+export function buildExpectedVectors(
+  problem: ProblemDefinition,
+  rampAngleDeg = 30,
+): RenderedForceVector[] {
+  if (problem.config.type !== 'vector-directions') return [];
+  const cfg = problem.config;
+  const list: RenderedForceVector[] = [];
+  for (const slot of cfg.slots) {
+    if (slot.expectedDirection === 'none') continue;
+    const angleDeg = directionToAngleDeg(
+      slot.expectedDirection,
+      rampAngleDeg,
+      Boolean(cfg.useSlopeAlignedDiagonals),
+    );
+    if (angleDeg === null) continue;
+    list.push({
+      id: `expected-${slot.kind}`,
+      kind: slot.kind,
+      label: slot.label,
+      symbol: slot.symbol,
+      color: slot.color,
+      angleDeg,
+      magnitude: slot.magnitude,
+    });
+  }
+  return list;
+}
+
+function computeTrueInclinedModel(
   mass: number,
   g: number,
   rampAngleDeg: number,
   mu: number,
   frictionEnabled: boolean,
-): {
-  forces: ForceVector[];
-  aAlong: number;
-  slipped: boolean;
-  mgSin: number;
-  maxStaticF: number;
-  appliedF: number;
-} {
-  const rad = degToRad(rampAngleDeg);
-  const mg = mass * g;
+  sceneVariant: 'default' | 'ramp-pulley' | 'push-up-ramp' = 'default',
+  mass2 = 0,
+  externalForce = 0,
+) {
+  const safeM = safeClamp(mass, 0.2, 50, 2);
+  const safeM2 = safeClamp(mass2, 0.05, 50, 1);
+  const safeMu = safeClamp(mu, 0, 2, 0);
+  const theta = safeClamp(rampAngleDeg, 5, 75, 30);
+  const rad = degToRad(theta);
+
+  const mg = safeM * g;
   const mgSin = mg * Math.sin(rad);
   const normal = mg * Math.cos(rad);
-  const maxStaticF = frictionEnabled ? mu * normal : 0;
+  const maxFric = frictionEnabled ? safeMu * normal : 0;
+
+  if (sceneVariant === 'ramp-pulley') {
+    // Down-slope is +s; hanging weight m2 pulls UP-slope (-s)
+    const netDrive = mgSin - safeM2 * g;
+    const aAlong = netDrive / (safeM + safeM2);
+    const tension = safeM2 * (g + aAlong); // when aAlong > 0, m2 accelerates UP
+    const forces: RenderedForceVector[] = [
+      { id: 't-fg', kind: 'F_g', label: '重力', symbol: 'F_g', color: FORCE_COLORS.F_g, angleDeg: -90, magnitude: mg },
+      { id: 't-n', kind: 'N_force', label: '垂直抗力', symbol: 'N_force', color: FORCE_COLORS.N_force, angleDeg: 90 - theta, magnitude: normal },
+      { id: 't-t', kind: 'T', label: '張力', symbol: 'T', color: FORCE_COLORS.T, angleDeg: 180 - theta, magnitude: Math.max(0, tension) },
+    ];
+    return { forces, aAlong, slipped: Math.abs(aAlong) > 0.03, mgSin, maxFric };
+  }
+
+  if (sceneVariant === 'push-up-ramp') {
+    // External force pushes UP slope (-s), gravity and kinetic friction oppose (+s)
+    const netDown = mgSin + maxFric - externalForce;
+    const aAlong = netDown / safeM; // negative => moves UP slope!
+    const forces: RenderedForceVector[] = [
+      { id: 't-fg', kind: 'F_g', label: '重力', symbol: 'F_g', color: FORCE_COLORS.F_g, angleDeg: -90, magnitude: mg },
+      { id: 't-n', kind: 'N_force', label: '垂直抗力', symbol: 'N_force', color: FORCE_COLORS.N_force, angleDeg: 90 - theta, magnitude: normal },
+      { id: 't-f', kind: 'f_k', label: '動摩擦力', symbol: 'f_k', color: FORCE_COLORS.f_k, angleDeg: -theta, magnitude: maxFric },
+      { id: 't-ext', kind: 'F_ext', label: '外力', symbol: 'F_ext', color: FORCE_COLORS.F_ext, angleDeg: 180 - theta, magnitude: externalForce },
+    ];
+    return { forces, aAlong, slipped: true, mgSin, maxFric };
+  }
 
   let slipped = true;
-  let appliedF = maxStaticF;
+  let appliedF = maxFric;
   let aAlong = 0;
 
-  if (frictionEnabled && mgSin <= maxStaticF + 1e-6) {
+  if (frictionEnabled && mgSin <= maxFric + 1e-6) {
     slipped = false;
     appliedF = mgSin;
     aAlong = 0;
   } else {
     slipped = true;
-    appliedF = frictionEnabled ? maxStaticF : 0;
-    aAlong = (mgSin - appliedF) / mass;
+    appliedF = frictionEnabled ? maxFric : 0;
+    aAlong = (mgSin - appliedF) / safeM;
   }
 
-  const forces: ForceVector[] = [
-    {
-      id: 'true-mg',
-      kind: 'gravity',
-      label: '重力',
-      symbol: 'mg',
-      color: FORCE_COLORS.gravity,
-      angleDeg: -90,
-      magnitude: mg,
-    },
-    {
-      id: 'true-n',
-      kind: 'normal',
-      label: '垂直抗力',
-      symbol: 'N',
-      color: FORCE_COLORS.normal,
-      angleDeg: 90 - rampAngleDeg,
-      magnitude: normal,
-    },
+  const forces: RenderedForceVector[] = [
+    { id: 't-fg', kind: 'F_g', label: '重力', symbol: 'F_g', color: FORCE_COLORS.F_g, angleDeg: -90, magnitude: mg },
+    { id: 't-n', kind: 'N_force', label: '垂直抗力', symbol: 'N_force', color: FORCE_COLORS.N_force, angleDeg: 90 - theta, magnitude: normal },
   ];
   if (appliedF > 0.05) {
     forces.push({
-      id: 'true-f',
-      kind: 'friction',
-      label: '摩擦力',
-      symbol: 'f',
-      color: FORCE_COLORS.friction,
-      angleDeg: 180 - rampAngleDeg,
+      id: 't-fk',
+      kind: 'f_k',
+      label: '動摩擦力',
+      symbol: 'f_k',
+      color: FORCE_COLORS.f_k,
+      angleDeg: 180 - theta,
       magnitude: appliedF,
     });
   }
-
-  return { forces, aAlong, slipped, mgSin, maxStaticF, appliedF };
-}
-
-export function getEffectivePhysicsParams(task: StageTask, answer: PlayerAnswer) {
-  const base = task.physics;
-  if (task.config.mode !== 'challenge') {
-    return {
-      gravity: base.gravity,
-      mass: base.mass,
-      rampAngleDeg: base.rampAngleDeg ?? 30,
-      rampLength: base.rampLength ?? 6.0,
-      frictionMu: base.frictionMu ?? 0.2,
-      frictionEnabled: true,
-      launchHeight: base.launchHeight ?? 3.2,
-      launchSpeed: base.launchSpeed ?? 5.0,
-      leftForce: base.leftForce ?? 12,
-      rightForce: base.rightForce ?? 18,
-    };
-  }
-  return {
-    gravity: base.gravity,
-    mass: answer.params.mass ?? base.mass,
-    rampAngleDeg: answer.params.rampAngleDeg ?? base.rampAngleDeg ?? 30,
-    rampLength: base.rampLength ?? 6.0,
-    frictionMu: answer.params.frictionMu ?? base.frictionMu ?? 0.2,
-    frictionEnabled: answer.frictionEnabled,
-    launchHeight: answer.params.launchHeight ?? base.launchHeight ?? 3.2,
-    launchSpeed: answer.params.launchSpeed ?? base.launchSpeed ?? 5.0,
-    leftForce: answer.params.leftForce ?? base.leftForce ?? 4,
-    rightForce: answer.params.rightForce ?? base.rightForce ?? 24,
-  };
+  return { forces, aAlong, slipped, mgSin, maxFric };
 }
 
 function computeInclinedSnapshot(
-  task: StageTask,
+  problem: ProblemDefinition,
   answer: PlayerAnswer,
   tInput: number,
   includeTrails: boolean,
 ): SimTelemetry {
-  const p = getEffectivePhysicsParams(task, answer);
-  const t = clamp(tInput, 0, task.physics.durationSec);
-  const s0 = 1.25;
-  const rad = degToRad(p.rampAngleDeg);
+  const base = problem.physics;
+  const g = base.gravity;
+  const rampLen = base.rampLength ?? 6.0;
+  const variant = base.sceneVariant ?? 'default';
+
+  let mass = base.mass;
+  let mass2 = base.mass2 ?? 1.0;
+  let rampAngleDeg = base.rampAngleDeg ?? 30;
+  let mu = base.frictionMu ?? 0;
+  let frictionEnabled = base.frictionEnabled ?? mu > 0;
+  let clampedInputValue: number | undefined;
+
+  if (problem.config.type === 'numeric-sim') {
+    clampedInputValue = getSanitizedNumericInput(problem, answer);
+    if (problem.config.inputKey === 'm2') mass2 = clampedInputValue;
+    if (problem.config.inputKey === 'mu') {
+      mu = clampedInputValue;
+      frictionEnabled = mu > 0;
+    }
+    if (problem.config.inputKey === 'm') mass = clampedInputValue;
+  } else if (problem.config.type === 'condition-predict') {
+    const val = answer.conditionValue ?? problem.config.control.baselineValue;
+    if (problem.config.control.key === 'frictionEnabled') {
+      frictionEnabled = Boolean(val);
+    } else if (problem.config.control.key === 'rampAngleDeg') {
+      rampAngleDeg = safeClamp(Number(val), 10, 60, 30);
+    } else if (problem.config.control.key === 'mass') {
+      mass = safeClamp(Number(val), 0.5, 20, 2);
+    }
+  }
+
+  const t = safeClamp(tInput, 0, base.durationSec, 0);
+  const s0 = variant === 'push-up-ramp' ? 4.3 : variant === 'ramp-pulley' ? 2.6 : 1.0;
+  const rad = degToRad(rampAngleDeg);
   const downUnit = { x: Math.cos(rad), y: -Math.sin(rad) };
   const normalUnit = { x: Math.sin(rad), y: Math.cos(rad) };
 
-  const trueCalc = getTrueInclinedForces(
-    p.mass,
-    p.gravity,
-    p.rampAngleDeg,
-    p.frictionMu,
-    p.frictionEnabled,
+  const activeModel = computeTrueInclinedModel(
+    mass,
+    g,
+    rampAngleDeg,
+    mu,
+    frictionEnabled,
+    variant,
+    mass2,
+    base.externalForce ?? 0,
   );
 
-  const trueS = (time: number) =>
-    clamp(s0 + 0.5 * trueCalc.aAlong * time * time, 0.25, p.rampLength - 0.35);
+  // Baseline/reference model for ghost
+  const refAngle =
+    problem.config.type === 'condition-predict' && problem.config.control.key === 'rampAngleDeg'
+      ? Number(problem.config.control.baselineValue)
+      : rampAngleDeg;
+  const refFrictionEnabled =
+    problem.config.type === 'condition-predict' && problem.config.control.key === 'frictionEnabled'
+      ? Boolean(problem.config.control.baselineValue)
+      : base.frictionEnabled ?? (base.frictionMu ?? 0) > 0;
+  const refMass2 =
+    problem.config.type === 'numeric-sim' && problem.config.inputKey === 'm2'
+      ? (problem.config.expectedValue ?? 2.0)
+      : mass2;
 
-  let pos = rampToWorld(s0, 0, p.rampAngleDeg, p.rampLength);
-  let vx = 0;
-  let vy = 0;
-  let ax = 0;
-  let ay = 0;
-  let netFx = 0;
-  let netFy = 0;
-  let currentS = s0;
+  const refModel = computeTrueInclinedModel(
+    base.mass,
+    g,
+    refAngle,
+    base.frictionMu ?? 0,
+    refFrictionEnabled,
+    variant,
+    refMass2,
+    base.externalForce ?? 0,
+  );
+
+  const calcS = (a: number, time: number) =>
+    safeClamp(s0 + 0.5 * a * time * time, 0.25, rampLen - 0.35, s0);
+
+  let currentS = calcS(activeModel.aAlong, t);
+  let pos = rampToWorld(currentS, 0, rampAngleDeg, rampLen);
+  let vx = activeModel.aAlong * t * downUnit.x;
+  let vy = activeModel.aAlong * t * downUnit.y;
+  let ax = activeModel.aAlong * downUnit.x;
+  let ay = activeModel.aAlong * downUnit.y;
+  let netFx = mass * ax;
+  let netFy = mass * ay;
   let sankThroughSurface = false;
   let liftedOffSurface = false;
   let evaluatedFormulaValue: number | null = null;
   let formulaError: string | null = null;
-  let activeForces: ForceVector[] = trueCalc.forces;
+  let activeForces: RenderedForceVector[] = activeModel.forces;
+  let ghostPos = rampToWorld(calcS(refModel.aAlong, t), 0, refAngle, rampLen);
 
-  let ghostPos = rampToWorld(trueS(t), 0, p.rampAngleDeg, p.rampLength);
-
-  if (task.config.mode === 'beginner') {
-    // Active body = True Physics; Ghost = Player's predicted motion
-    currentS = trueS(t);
-    pos = rampToWorld(currentS, 0, p.rampAngleDeg, p.rampLength);
-    const speedAlong = trueCalc.aAlong * t;
-    vx = speedAlong * downUnit.x;
-    vy = speedAlong * downUnit.y;
-    ax = trueCalc.aAlong * downUnit.x;
-    ay = trueCalc.aAlong * downUnit.y;
-    netFx = p.mass * ax;
-    netFy = p.mass * ay;
-
-    const opt = task.config.options.find((o) => o.id === answer.selectedOptionId);
+  if (problem.config.type === 'choice') {
+    const opt = problem.config.options.find((o) => o.id === answer.selectedOptionId);
     const behavior = opt?.ghostBehavior ?? 'none';
     if (behavior === 'down_slope') {
-      ghostPos = rampToWorld(trueS(t), 0, p.rampAngleDeg, p.rampLength);
+      ghostPos = rampToWorld(calcS(activeModel.aAlong, t), 0, rampAngleDeg, rampLen);
     } else if (behavior === 'stay') {
-      ghostPos = rampToWorld(s0, 0, p.rampAngleDeg, p.rampLength);
+      ghostPos = rampToWorld(s0, 0, rampAngleDeg, rampLen);
     } else if (behavior === 'up_slope') {
-      const gs = clamp(s0 - 0.5 * 2.4 * t * t, 0.25, p.rampLength - 0.35);
-      ghostPos = rampToWorld(gs, 0, p.rampAngleDeg, p.rampLength);
+      ghostPos = rampToWorld(calcS(-2.6, t), 0, rampAngleDeg, rampLen);
     } else if (behavior === 'vertical_drop') {
-      const start = rampToWorld(s0, 0, p.rampAngleDeg, p.rampLength);
+      const start = rampToWorld(s0, 0, rampAngleDeg, rampLen);
       ghostPos = { x: start.x, y: Math.max(0.2, start.y - 0.5 * 4.5 * t * t) };
     }
-  } else if (task.config.mode === 'intermediate') {
-    // Active body moves strictly under player's placed vectors!
-    const allVectors = [...task.config.fixedVectors, ...answer.vectors];
-    activeForces = allVectors;
-    const sum = sumForceVectors(allVectors);
+  } else if (problem.config.type === 'vector-directions') {
+    activeForces = buildVectorsFromDirections(problem, answer, rampAngleDeg);
+    const sum = sumRenderedForces(activeForces);
     netFx = sum.x;
     netFy = sum.y;
 
     const fAlong = netFx * downUnit.x + netFy * downUnit.y;
     const fPerp = netFx * normalUnit.x + netFy * normalUnit.y;
-
-    const aAlongPlayer = fAlong / p.mass;
-    const aPerpPlayer = Math.abs(fPerp) > 2.2 ? fPerp / p.mass : 0;
+    const aAlongPlayer = safeClamp(fAlong / mass, -18, 18, 0);
+    const aPerpPlayer = Math.abs(fPerp) > 2.2 ? safeClamp(fPerp / mass, -10, 10, 0) : 0;
 
     if (fPerp < -2.2) sankThroughSurface = true;
     if (fPerp > 2.2) liftedOffSurface = true;
 
-    const rawS = s0 + 0.5 * aAlongPlayer * t * t;
-    currentS = clamp(rawS, 0.15, p.rampLength + 0.4);
-    const perpOffset = clamp(0.5 * aPerpPlayer * t * t, -0.75, 1.8);
-
-    pos = rampToWorld(currentS, perpOffset, p.rampAngleDeg, p.rampLength);
+    currentS = calcS(aAlongPlayer, t);
+    const perpOffset = safeClamp(0.5 * aPerpPlayer * t * t, -0.75, 1.8, 0);
+    pos = rampToWorld(currentS, perpOffset, rampAngleDeg, rampLen);
     ax = aAlongPlayer * downUnit.x + aPerpPlayer * normalUnit.x;
     ay = aAlongPlayer * downUnit.y + aPerpPlayer * normalUnit.y;
     vx = ax * t;
     vy = ay * t;
-
-    ghostPos = rampToWorld(trueS(t), 0, p.rampAngleDeg, p.rampLength);
-  } else if (task.config.mode === 'advanced') {
-    const evalOut = evaluatePlayerFormula(answer.formulaTokenIds, task.config);
+    ghostPos = rampToWorld(calcS(activeModel.aAlong, t), 0, rampAngleDeg, rampLen);
+  } else if (problem.config.type === 'formula-build') {
+    const evalOut = evaluatePlayerFormula(answer.formulaTokenIds, problem.config);
     evaluatedFormulaValue = evalOut.value;
     formulaError = evalOut.error;
-
-    const aPlayer = evalOut.valid && evalOut.value !== null ? clamp(evalOut.value, -15, 15) : 0;
-    const rawS = s0 + 0.5 * aPlayer * t * t;
-    currentS = clamp(rawS, 0.15, p.rampLength + 0.35);
-    pos = rampToWorld(currentS, 0, p.rampAngleDeg, p.rampLength);
+    const aPlayer = evalOut.valid && evalOut.value !== null ? safeClamp(evalOut.value, -15, 15, 0) : 0;
+    currentS = calcS(aPlayer, t);
+    pos = rampToWorld(currentS, 0, rampAngleDeg, rampLen);
     ax = aPlayer * downUnit.x;
     ay = aPlayer * downUnit.y;
     vx = ax * t;
     vy = ay * t;
-    netFx = p.mass * ax;
-    netFy = p.mass * ay;
-    ghostPos = rampToWorld(trueS(t), 0, p.rampAngleDeg, p.rampLength);
-  } else {
-    // Challenge mode: real physics using player's chosen θ, μ, m, frictionEnabled
-    currentS = trueS(t);
-    pos = rampToWorld(currentS, 0, p.rampAngleDeg, p.rampLength);
-    const speedAlong = trueCalc.aAlong * t;
-    vx = speedAlong * downUnit.x;
-    vy = speedAlong * downUnit.y;
-    ax = trueCalc.aAlong * downUnit.x;
-    ay = trueCalc.aAlong * downUnit.y;
-    netFx = p.mass * ax;
-    netFy = p.mass * ay;
-    ghostPos = pos;
+    netFx = mass * ax;
+    netFy = mass * ay;
+    ghostPos = rampToWorld(calcS(problem.config.expectedResult, t), 0, rampAngleDeg, rampLen);
+  } else if (problem.config.type === 'numeric-sim') {
+    if (variant === 'ramp-pulley') {
+      ghostPos = rampToWorld(s0, 0, rampAngleDeg, rampLen); // equilibrium target ghost
+    } else {
+      ghostPos = rampToWorld(currentS, 0, rampAngleDeg, rampLen);
+    }
   }
+
+  const finalS = calcS(activeModel.aAlong, base.durationSec);
+  const pulleyDelta = variant === 'ramp-pulley' ? -(currentS - s0) : 0;
 
   const trail: SimSamplePoint[] = [];
   const ghostTrail: SimSamplePoint[] = [];
   if (includeTrails && t > 0) {
     const steps = Math.max(2, Math.floor(t / 0.08));
     for (let i = 0; i <= steps; i++) {
-      const sampleT = (t * i) / steps;
-      const snap = computeInclinedSnapshot(task, answer, sampleT, false);
-      trail.push({ t: sampleT, x: snap.x, y: snap.y, vx: snap.vx, vy: snap.vy, s: snap.s });
-      ghostTrail.push({ t: sampleT, x: snap.ghostX, y: snap.ghostY, vx: 0, vy: 0 });
+      const st = (t * i) / steps;
+      const snap = computeInclinedSnapshot(problem, answer, st, false);
+      trail.push({ t: st, x: snap.x, y: snap.y, s: snap.s });
+      ghostTrail.push({ t: st, x: snap.ghostX, y: snap.ghostY });
     }
   }
 
@@ -275,13 +363,17 @@ function computeInclinedSnapshot(
     netFx,
     netFy,
     s: currentS,
-    slipped: trueCalc.slipped,
+    pulleyDelta,
+    pulleyAngleRad: pulleyDelta * 3.0,
+    slipped: activeModel.slipped,
     sankThroughSurface,
     liftedOffSurface,
     evaluatedFormulaValue,
     formulaError,
+    clampedInputValue,
+    finalMetricValue: finalS,
     activeForces,
-    trueForces: trueCalc.forces,
+    trueForces: activeModel.forces,
     ghostX: ghostPos.x,
     ghostY: ghostPos.y,
     trail,
@@ -290,32 +382,45 @@ function computeInclinedSnapshot(
 }
 
 function computeProjectileSnapshot(
-  task: StageTask,
+  problem: ProblemDefinition,
   answer: PlayerAnswer,
   tInput: number,
   includeTrails: boolean,
 ): SimTelemetry {
-  const p = getEffectivePhysicsParams(task, answer);
-  const h = p.launchHeight;
-  const v0 = p.launchSpeed;
-  const g = p.gravity;
+  const base = problem.physics;
+  const g = base.gravity;
+  const h = safeClamp(base.launchHeight ?? 3.2, 0.8, 6.0, 3.2);
+  let v0 = safeClamp(base.launchSpeed ?? 5.0, 0.5, 14.0, 5.0);
+  let mass = safeClamp(base.mass, 0.2, 20.0, 1.0);
+  let clampedInputValue: number | undefined;
+
+  if (problem.config.type === 'numeric-sim' && problem.config.inputKey === 'v0') {
+    clampedInputValue = getSanitizedNumericInput(problem, answer);
+    v0 = clampedInputValue;
+  } else if (problem.config.type === 'condition-predict' && problem.config.control.key === 'mass') {
+    mass = safeClamp(Number(answer.conditionValue ?? base.mass), 0.2, 20.0, 1.0);
+  }
+
   const tFallTrue = Math.sqrt((2 * h) / g);
-  const maxDur = Math.max(task.physics.durationSec, tFallTrue + 0.12);
-  const t = clamp(tInput, 0, maxDur);
+  const maxDur = Math.max(base.durationSec, tFallTrue + 0.1);
+  const t = safeClamp(tInput, 0, maxDur, 0);
+  const tClamped = Math.min(t, tFallTrue);
 
-  const tTrueClamped = Math.min(t, tFallTrue);
-  const trueX = v0 * tTrueClamped;
-  const trueY = Math.max(0, h - 0.5 * g * tTrueClamped * tTrueClamped);
+  const trueX = safeClamp(v0 * tClamped, -1.0, 9.2, 0);
+  const trueY = Math.max(0, h - 0.5 * g * tClamped * tClamped);
 
-  const trueForces: ForceVector[] = [
+  const refV0 = base.launchSpeed ?? 5.0;
+  const refX = (problem.config.type === 'numeric-sim' ? (problem.config.expectedValue ?? 5.0) : refV0) * tClamped;
+
+  const trueForces: RenderedForceVector[] = [
     {
-      id: 'true-proj-mg',
-      kind: 'gravity',
+      id: 'proj-fg',
+      kind: 'F_g',
       label: '重力',
-      symbol: 'mg',
-      color: FORCE_COLORS.gravity,
+      symbol: 'F_g',
+      color: FORCE_COLORS.F_g,
       angleDeg: -90,
-      magnitude: p.mass * g,
+      magnitude: mass * g,
     },
   ];
 
@@ -326,17 +431,18 @@ function computeProjectileSnapshot(
   let ax = 0;
   let ay = -g;
   let netFx = 0;
-  let netFy = -p.mass * g;
-  let ghostX = trueX;
+  let netFy = -mass * g;
+  let ghostX = refX;
   let ghostY = trueY;
   let activeForces = trueForces;
   let evaluatedFormulaValue: number | null = null;
   let formulaError: string | null = null;
+  let finalLandingX = v0 * tFallTrue;
 
-  if (task.config.mode === 'beginner') {
-    const opt = task.config.options.find((o) => o.id === answer.selectedOptionId);
+  if (problem.config.type === 'choice') {
+    const opt = problem.config.options.find((o) => o.id === answer.selectedOptionId);
     const behavior = opt?.ghostBehavior ?? 'none';
-    const progress = clamp(t / tFallTrue, 0, 1);
+    const progress = safeClamp(t / tFallTrue, 0, 1, 0);
     if (behavior === 'parabola') {
       ghostX = trueX;
       ghostY = trueY;
@@ -353,74 +459,50 @@ function computeProjectileSnapshot(
       ghostY = h * (1 - progress);
     } else if (behavior === 'straight_down') {
       ghostX = 0;
-      ghostY = Math.max(0, h - 0.5 * g * tTrueClamped * tTrueClamped);
+      ghostY = trueY;
     }
-  } else if (task.config.mode === 'intermediate') {
-    const allVectors = [...task.config.fixedVectors, ...answer.vectors];
-    activeForces = allVectors;
-    const sum = sumForceVectors(allVectors);
+  } else if (problem.config.type === 'vector-directions') {
+    activeForces = buildVectorsFromDirections(problem, answer, 0);
+    const sum = sumRenderedForces(activeForces);
     netFx = sum.x;
     netFy = sum.y;
-    ax = netFx / p.mass;
-    ay = netFy / p.mass;
-
-    // Solve ground contact time if accelerating downward (ay < -0.1)
+    ax = safeClamp(netFx / mass, -25, 25, 0);
+    ay = safeClamp(netFy / mass, -25, 25, 0);
     let tHit = maxDur;
     if (ay < -0.1) {
       tHit = Math.sqrt((2 * h) / -ay);
     }
     const tEff = Math.min(t, tHit);
-    x = clamp(v0 * tEff + 0.5 * ax * tEff * tEff, -1.0, 9.2);
-    y = clamp(h + 0.5 * ay * tEff * tEff, 0, 6.2);
+    x = safeClamp(v0 * tEff + 0.5 * ax * tEff * tEff, -1.0, 9.2, 0);
+    y = safeClamp(h + 0.5 * ay * tEff * tEff, 0, 6.2, h);
     vx = t <= tHit ? v0 + ax * tEff : 0;
     vy = t <= tHit ? ay * tEff : 0;
-    ghostX = trueX;
+    finalLandingX = ay < -0.1 ? v0 * tHit + 0.5 * ax * tHit * tHit : 9.2;
+    ghostX = v0 * tClamped;
     ghostY = trueY;
-  } else if (task.config.mode === 'advanced') {
-    const evalOut = evaluatePlayerFormula(answer.formulaTokenIds, task.config);
+  } else if (problem.config.type === 'formula-build') {
+    const evalOut = evaluatePlayerFormula(answer.formulaTokenIds, problem.config);
     evaluatedFormulaValue = evalOut.value;
     formulaError = evalOut.error;
-    const targetDist = evalOut.valid && evalOut.value !== null ? clamp(evalOut.value, -2, 9.0) : 0;
-    const vEff = targetDist / tFallTrue;
-    x = vEff * tTrueClamped;
+    const dist = evalOut.valid && evalOut.value !== null ? safeClamp(evalOut.value, -1.5, 9.0, 0) : 0;
+    const vEff = dist / tFallTrue;
+    x = safeClamp(vEff * tClamped, -1.5, 9.2, 0);
     y = trueY;
     vx = t <= tFallTrue ? vEff : 0;
-    vy = t <= tFallTrue ? -g * tTrueClamped : 0;
-    ghostX = trueX;
-    ghostY = trueY;
-  } else {
-    // Challenge mode: real physics with player's v0, h, m
-    ghostX = trueX;
+    vy = t <= tFallTrue ? -g * tClamped : 0;
+    finalLandingX = dist;
+    ghostX = v0 * tClamped;
     ghostY = trueY;
   }
-
-  const landingX =
-    task.config.mode === 'intermediate'
-      ? (() => {
-          const sum = sumForceVectors([...task.config.fixedVectors, ...answer.vectors]);
-          const ayP = sum.y / p.mass;
-          const axP = sum.x / p.mass;
-          if (ayP >= -0.1) return 9.2;
-          const tHit = Math.sqrt((2 * h) / -ayP);
-          return v0 * tHit + 0.5 * axP * tHit * tHit;
-        })()
-      : task.config.mode === 'advanced'
-        ? (evaluatedFormulaValue ?? 0)
-        : v0 * tFallTrue;
-
-  const targetMin = task.physics.targetMin ?? 3.6;
-  const targetMax = task.physics.targetMax ?? 4.4;
-  const hitTarget = landingX >= targetMin && landingX <= targetMax && y <= 0.08;
 
   const trail: SimSamplePoint[] = [];
   const ghostTrail: SimSamplePoint[] = [];
   if (includeTrails && t > 0) {
-    const strobeStep = 0.08;
-    for (let sampleT = 0; sampleT <= t + 1e-6; sampleT += strobeStep) {
-      const st = Math.min(sampleT, t);
-      const snap = computeProjectileSnapshot(task, answer, st, false);
-      trail.push({ t: st, x: snap.x, y: snap.y, vx: snap.vx, vy: snap.vy });
-      ghostTrail.push({ t: st, x: snap.ghostX, y: snap.ghostY, vx: 0, vy: 0 });
+    for (let st = 0; st <= t + 1e-6; st += 0.08) {
+      const clampedT = Math.min(st, t);
+      const snap = computeProjectileSnapshot(problem, answer, clampedT, false);
+      trail.push({ t: clampedT, x: snap.x, y: snap.y });
+      ghostTrail.push({ t: clampedT, x: snap.ghostX, y: snap.ghostY });
     }
   }
 
@@ -435,9 +517,10 @@ function computeProjectileSnapshot(
     ay,
     netFx,
     netFy,
-    hitTarget,
     evaluatedFormulaValue,
     formulaError,
+    clampedInputValue,
+    finalMetricValue: finalLandingX,
     activeForces,
     trueForces,
     ghostX,
@@ -447,157 +530,117 @@ function computeProjectileSnapshot(
   };
 }
 
-function computeTugOfWarSnapshot(
-  task: StageTask,
+function computePulleySnapshot(
+  problem: ProblemDefinition,
   answer: PlayerAnswer,
   tInput: number,
   includeTrails: boolean,
 ): SimTelemetry {
-  const p = getEffectivePhysicsParams(task, answer);
-  const t = clamp(tInput, 0, task.physics.durationSec);
+  const base = problem.physics;
+  const g = base.gravity;
+  const m1 = safeClamp(base.mass, 0.5, 20.0, 3.0);
+  let m2 = safeClamp(base.mass2 ?? 5.0, 0.5, 20.0, 5.0);
+  let clampedInputValue: number | undefined;
 
-  const driveF = p.rightForce - p.leftForce;
-  const maxFric = p.frictionMu * p.mass * p.gravity;
-  let trueNetFx = 0;
-  let trueFrictionSigned = 0;
-  if (Math.abs(driveF) <= maxFric + 1e-6) {
-    trueNetFx = 0;
-    trueFrictionSigned = -driveF;
-  } else {
-    const sign = Math.sign(driveF);
-    trueFrictionSigned = -sign * maxFric;
-    trueNetFx = driveF + trueFrictionSigned;
-  }
-  const trueAx = trueNetFx / p.mass;
-  const trueX = clamp(0.5 * trueAx * t * t, -3.6, 3.6);
-
-  const trueForces: ForceVector[] = [];
-  if (p.rightForce > 0) {
-    trueForces.push({
-      id: 'true-tug-r',
-      kind: 'applied_right',
-      label: '右の力',
-      symbol: 'F_右',
-      color: FORCE_COLORS.appliedRight,
-      angleDeg: 0,
-      magnitude: p.rightForce,
-    });
-  }
-  if (p.leftForce > 0) {
-    trueForces.push({
-      id: 'true-tug-l',
-      kind: 'applied_left',
-      label: '左の力',
-      symbol: 'F_左',
-      color: FORCE_COLORS.appliedLeft,
-      angleDeg: 180,
-      magnitude: p.leftForce,
-    });
-  }
-  if (Math.abs(trueFrictionSigned) > 0.05) {
-    trueForces.push({
-      id: 'true-tug-f',
-      kind: 'friction',
-      label: '摩擦力',
-      symbol: 'f',
-      color: FORCE_COLORS.friction,
-      angleDeg: trueFrictionSigned > 0 ? 0 : 180,
-      magnitude: Math.abs(trueFrictionSigned),
-    });
+  if (problem.config.type === 'numeric-sim' && problem.config.inputKey === 'm2') {
+    clampedInputValue = getSanitizedNumericInput(problem, answer);
+    m2 = clampedInputValue;
+  } else if (problem.config.type === 'condition-predict' && problem.config.control.key === 'mass2') {
+    m2 = safeClamp(Number(answer.conditionValue ?? m2), 0.5, 20.0, m2);
   }
 
-  let x = trueX;
-  let y = 0;
-  let vx = trueAx * t;
-  let vy = 0;
-  let ax = trueAx;
-  let ay = 0;
-  let netFx = trueNetFx;
-  let netFy = 0;
-  let ghostX = trueX;
-  let ghostY = 0;
+  const t = safeClamp(tInput, 0, base.durationSec, 0);
+
+  // Positive pulleyDelta => right weight m2 moves DOWN, left weight m1 moves UP
+  const trueA = ((m2 - m1) * g) / (m1 + m2);
+  const tension = (2 * m1 * m2 * g) / (m1 + m2);
+
+  const refM2 =
+    problem.config.type === 'condition-predict' && problem.config.control.key === 'mass2'
+      ? Number(problem.config.control.baselineValue)
+      : problem.config.type === 'numeric-sim'
+        ? (problem.config.expectedValue ?? m1)
+        : m2;
+  const refA = ((refM2 - m1) * g) / (m1 + refM2);
+
+  const trueForces: RenderedForceVector[] = [
+    { id: 'p-fg', kind: 'F_g', label: '重力', symbol: 'F_g', color: FORCE_COLORS.F_g, angleDeg: -90, magnitude: m1 * g },
+    { id: 'p-t', kind: 'T', label: '張力', symbol: 'T', color: FORCE_COLORS.T, angleDeg: 90, magnitude: tension },
+  ];
+
+  let activeA = trueA;
   let activeForces = trueForces;
-  let liftedOffSurface = false;
+  let ghostDelta = safeClamp(0.5 * refA * t * t, -1.65, 1.65, 0);
+  let netFx = 0;
+  let netFy = m1 * trueA;
   let evaluatedFormulaValue: number | null = null;
   let formulaError: string | null = null;
 
-  if (task.config.mode === 'beginner') {
-    const opt = task.config.options.find((o) => o.id === answer.selectedOptionId);
+  if (problem.config.type === 'choice') {
+    const opt = problem.config.options.find((o) => o.id === answer.selectedOptionId);
     const behavior = opt?.ghostBehavior ?? 'none';
-    if (behavior === 'right_accel') {
-      ghostX = trueX;
-    } else if (behavior === 'right_const') {
-      ghostX = clamp(1.6 * t, -3.6, 3.6);
+    if (behavior === 'right_down_accel') {
+      ghostDelta = safeClamp(0.5 * trueA * t * t, -1.65, 1.65, 0);
+    } else if (behavior === 'right_down_const') {
+      ghostDelta = safeClamp(1.0 * t, -1.65, 1.65, 0);
     } else if (behavior === 'stay') {
-      ghostX = 0;
-    } else if (behavior === 'left_accel') {
-      ghostX = clamp(-0.5 * 2.5 * t * t, -3.6, 3.6);
+      ghostDelta = 0;
+    } else if (behavior === 'left_down_accel') {
+      ghostDelta = safeClamp(-0.5 * 2.5 * t * t, -1.65, 1.65, 0);
     }
-  } else if (task.config.mode === 'intermediate') {
-    const allVectors = [...task.config.fixedVectors, ...answer.vectors];
-    activeForces = allVectors;
-    const sum = sumForceVectors(allVectors);
+  } else if (problem.config.type === 'vector-directions') {
+    activeForces = buildVectorsFromDirections(problem, answer, 0);
+    const sum = sumRenderedForces(activeForces);
     netFx = sum.x;
     netFy = sum.y;
-    ax = netFx / p.mass;
-    ay = sum.y > 2.0 ? sum.y / p.mass : 0;
-    if (sum.y > 2.0) liftedOffSurface = true;
-    x = clamp(0.5 * ax * t * t, -3.6, 3.6);
-    y = clamp(0.5 * ay * t * t, 0, 1.8);
-    vx = ax * t;
-    vy = ay * t;
-    // Equilibrium goal ghost stays at x = 0
-    ghostX = 0;
-    ghostY = 0;
-  } else if (task.config.mode === 'advanced') {
-    const evalOut = evaluatePlayerFormula(answer.formulaTokenIds, task.config);
+    activeA = safeClamp(netFy / m1, -12, 12, 0);
+    ghostDelta = safeClamp(0.5 * trueA * t * t, -1.65, 1.65, 0);
+  } else if (problem.config.type === 'formula-build') {
+    const evalOut = evaluatePlayerFormula(answer.formulaTokenIds, problem.config);
     evaluatedFormulaValue = evalOut.value;
     formulaError = evalOut.error;
-    const aPlayer = evalOut.valid && evalOut.value !== null ? clamp(evalOut.value, -15, 15) : 0;
-    ax = aPlayer;
-    netFx = p.mass * aPlayer;
-    x = clamp(0.5 * aPlayer * t * t, -3.6, 3.6);
-    vx = aPlayer * t;
-    ghostX = trueX;
-  } else {
-    ghostX = trueX;
+    activeA = evalOut.valid && evalOut.value !== null ? safeClamp(evalOut.value, -12, 12, 0) : 0;
+    netFy = m1 * activeA;
+    ghostDelta = safeClamp(0.5 * problem.config.expectedResult * t * t, -1.65, 1.65, 0);
   }
 
-  const targetMin = task.physics.targetMin ?? -0.5;
-  const targetMax = task.physics.targetMax ?? 0.5;
-  const hitTarget = x >= targetMin && x <= targetMax;
+  const pulleyDelta = safeClamp(0.5 * activeA * t * t, -1.65, 1.65, 0);
+  const v = activeA * t;
 
   const trail: SimSamplePoint[] = [];
   const ghostTrail: SimSamplePoint[] = [];
   if (includeTrails && t > 0) {
-    const steps = Math.max(2, Math.floor(t / 0.08));
+    const steps = Math.max(2, Math.floor(t / 0.1));
     for (let i = 0; i <= steps; i++) {
       const st = (t * i) / steps;
-      const snap = computeTugOfWarSnapshot(task, answer, st, false);
-      trail.push({ t: st, x: snap.x, y: snap.y, vx: snap.vx, vy: snap.vy });
-      ghostTrail.push({ t: st, x: snap.ghostX, y: snap.ghostY, vx: 0, vy: 0 });
+      const snap = computePulleySnapshot(problem, answer, st, false);
+      trail.push({ t: st, x: 0, y: snap.pulleyDelta ?? 0 });
+      ghostTrail.push({ t: st, x: 0, y: snap.ghostPulleyDelta ?? 0 });
     }
   }
 
   return {
     t,
-    x,
-    y,
-    vx,
-    vy,
-    speed: Math.hypot(vx, vy),
-    ax,
-    ay,
+    x: 0,
+    y: 2.2 + pulleyDelta, // left weight y position
+    vx: 0,
+    vy: v,
+    speed: Math.abs(v),
+    ax: 0,
+    ay: activeA,
     netFx,
     netFy,
-    hitTarget,
-    liftedOffSurface,
+    pulleyDelta,
+    pulleyAngleRad: pulleyDelta * 2.8,
     evaluatedFormulaValue,
     formulaError,
+    clampedInputValue,
+    finalMetricValue: m2,
     activeForces,
     trueForces,
-    ghostX,
-    ghostY,
+    ghostX: 0,
+    ghostY: 2.2 + ghostDelta,
+    ghostPulleyDelta: ghostDelta,
     trail,
     ghostTrail,
   };
@@ -605,46 +648,43 @@ function computeTugOfWarSnapshot(
 
 export function computeSimulationSnapshot(
   stageId: StageId,
-  task: StageTask,
+  problem: ProblemDefinition,
   answer: PlayerAnswer,
   t: number,
   includeTrails = true,
 ): SimTelemetry {
   switch (stageId) {
     case 'inclined-plane':
-      return computeInclinedSnapshot(task, answer, t, includeTrails);
+      return computeInclinedSnapshot(problem, answer, t, includeTrails);
     case 'projectile-motion':
-      return computeProjectileSnapshot(task, answer, t, includeTrails);
-    case 'tug-of-war':
-      return computeTugOfWarSnapshot(task, answer, t, includeTrails);
+      return computeProjectileSnapshot(problem, answer, t, includeTrails);
+    case 'pulley-tension':
+      return computePulleySnapshot(problem, answer, t, includeTrails);
   }
 }
 
-export function createInitialAnswer(task: StageTask): PlayerAnswer {
-  const params: Record<string, number> = {};
-  let frictionEnabled = true;
+export function createInitialAnswer(problem: ProblemDefinition): PlayerAnswer {
+  let numericValue = 0;
+  let numericRawText = '';
   let formulaTokenIds: string[] = [];
+  let conditionValue: number | boolean | null = null;
 
-  if (task.config.mode === 'challenge') {
-    for (const ctrl of task.config.controls) {
-      params[ctrl.key] = ctrl.defaultValue;
-    }
-    frictionEnabled = task.config.defaultFrictionEnabled ?? true;
-  } else if (task.config.mode === 'advanced' && task.config.presetTokens) {
-    formulaTokenIds = [...task.config.presetTokens];
+  if (problem.config.type === 'numeric-sim') {
+    numericValue = problem.config.defaultValue;
+    numericRawText = String(problem.config.defaultValue);
+  } else if (problem.config.type === 'formula-build' && problem.config.presetTokens) {
+    formulaTokenIds = [...problem.config.presetTokens];
+  } else if (problem.config.type === 'condition-predict') {
+    conditionValue = problem.config.control.baselineValue;
   }
 
   return {
     selectedOptionId: null,
-    vectors: [],
+    numericValue,
+    numericRawText,
+    vectorDirections: {},
     formulaTokenIds,
-    params,
-    frictionEnabled,
-    predictionOptionId: null,
+    conditionValue,
+    conditionPredictionId: null,
   };
-}
-
-export function getVectorTipPreview(vec: ForceVector): { dx: number; dy: number } {
-  const v = polarToVec(vec.magnitude, vec.angleDeg);
-  return { dx: v.x, dy: v.y };
 }

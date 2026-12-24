@@ -1,9 +1,9 @@
 import React, { useMemo } from 'react';
 import { evaluatePlayerFormula } from '../../engine/formulaEvaluator';
-import type { AdvancedConfig } from '../../types/physics';
+import type { FormulaBuildProblemConfig } from '../../types/physics';
 
-interface AdvancedFormulaPanelProps {
-  config: AdvancedConfig;
+interface FormulaBuildPanelProps {
+  config: FormulaBuildProblemConfig;
   tokenIds: string[];
   disabled: boolean;
   onAddToken: (tokenId: string) => void;
@@ -12,7 +12,7 @@ interface AdvancedFormulaPanelProps {
   onResetPreset: () => void;
 }
 
-export const AdvancedFormulaPanel: React.FC<AdvancedFormulaPanelProps> = ({
+export const FormulaBuildPanel: React.FC<FormulaBuildPanelProps> = ({
   config,
   tokenIds,
   disabled,
@@ -31,8 +31,8 @@ export const AdvancedFormulaPanel: React.FC<AdvancedFormulaPanelProps> = ({
     [tokenIds, config],
   );
 
-  const variableTokens = config.tokenBank.filter((t) => t.type !== 'operator');
-  const operatorTokens = config.tokenBank.filter((t) => t.type === 'operator');
+  const variableTokens = config.tokenBank.filter((t) => t.category !== 'operator');
+  const operatorTokens = config.tokenBank.filter((t) => t.category === 'operator');
 
   return (
     <div className="answer-section">
@@ -60,7 +60,7 @@ export const AdvancedFormulaPanel: React.FC<AdvancedFormulaPanelProps> = ({
                 key={`${id}-${idx}`}
                 type="button"
                 disabled={disabled}
-                className={`formula-chip placed ${tok.type}`}
+                className={`formula-chip placed ${tok.category}`}
                 title="クリックして削除"
                 onClick={() => onRemoveAt(idx)}
               >
@@ -93,7 +93,7 @@ export const AdvancedFormulaPanel: React.FC<AdvancedFormulaPanelProps> = ({
               type="button"
               id={`token-btn-${tok.id}`}
               disabled={disabled}
-              className={`formula-chip bank ${tok.type}`}
+              className={`formula-chip bank ${tok.category}`}
               onClick={() => onAddToken(tok.id)}
             >
               {tok.label}
@@ -109,7 +109,7 @@ export const AdvancedFormulaPanel: React.FC<AdvancedFormulaPanelProps> = ({
               type="button"
               id={`token-btn-${tok.id}`}
               disabled={disabled}
-              className={`formula-chip bank ${tok.type}`}
+              className={`formula-chip bank ${tok.category}`}
               onClick={() => onAddToken(tok.id)}
             >
               {tok.label}

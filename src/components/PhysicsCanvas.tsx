@@ -1,24 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FORCE_COLORS } from '../data/catalog';
 import {
+  buildExpectedVectors,
   computeSimulationSnapshot,
-  getEffectivePhysicsParams,
+  getSanitizedNumericInput,
   rampToWorld,
 } from '../engine/simulation';
-import {
-  clamp,
-  degToRad,
-  normalizeAngleDeg,
-  polarToVec,
-  snapAngleDeg,
-  sumForceVectors,
-  vecToPolar,
-} from '../engine/vectorMath';
-import type { ForceVector, PlayerAnswer, StageId, StageTask } from '../types/physics';
+import { degToRad, polarToVec, sumRenderedForces } from '../engine/vectorMath';
+import type { PlayerAnswer, ProblemDefinition, StageId } from '../types/physics';
 
 interface PhysicsCanvasProps {
   stageId: StageId;
-  task: StageTask;
+  problem: ProblemDefinition;
   answer: PlayerAnswer;
   simTime: number;
   maxTime: number;
@@ -26,9 +19,6 @@ interface PhysicsCanvasProps {
   hasSimulated: boolean;
   slowMotion: boolean;
   showReferenceVectors: boolean;
-  selectedVectorId: string | null;
-  onSelectVector: (id: string | null) => void;
-  onUpdateVector: (id: string, patch: Partial<Pick<ForceVector, 'angleDeg' | 'magnitude'>>) => void;
   onTogglePlay: () => void;
   onResetPlayback: () => void;
   onToggleSlowMotion: () => void;
@@ -44,14 +34,14 @@ interface ViewportTransform {
 
 function getViewport(stageId: StageId, width: number, height: number): ViewportTransform {
   if (stageId === 'inclined-plane') {
-    const worldW = 7.4;
+    const worldW = 7.8;
     const worldH = 5.4;
-    const ppm = Math.min((width - 80) / worldW, (height - 80) / worldH);
-    const originX = 56;
-    const originY = height - 52;
+    const ppm = Math.min((width - 72) / worldW, (height - 72) / worldH);
+    const originX = 48;
+    const originY = height - 48;
     return {
       pixelsPerMeter: ppm,
-      pixelsPerNewton: Math.max(3.6, Math.min(5.2, ppm * 0.055)),
+      pixelsPerNewton: Math.max(3.3, Math.min(4.8, ppm * 0.052)),
       worldToScreen: (wx, wy) => ({
         sx: originX + wx * ppm,
         sy: originY - wy * ppm,
@@ -61,27 +51,27 @@ function getViewport(stageId: StageId, width: number, height: number): ViewportT
   if (stageId === 'projectile-motion') {
     const worldW = 8.4;
     const worldH = 5.8;
-    const ppm = Math.min((width - 90) / worldW, (height - 76) / worldH);
-    const originX = 86;
-    const originY = height - 54;
+    const ppm = Math.min((width - 84) / worldW, (height - 72) / worldH);
+    const originX = 82;
+    const originY = height - 52;
     return {
       pixelsPerMeter: ppm,
-      pixelsPerNewton: Math.max(5.5, Math.min(8.0, ppm * 0.09)),
+      pixelsPerNewton: Math.max(5.2, Math.min(7.5, ppm * 0.085)),
       worldToScreen: (wx, wy) => ({
         sx: originX + wx * ppm,
         sy: originY - wy * ppm,
       }),
     };
   }
-  // tug-of-war: x in [-4.2, 4.2], y in [-0.4, 3.0]
-  const worldW = 8.4;
-  const worldH = 3.8;
-  const ppm = Math.min((width - 70) / worldW, (height - 70) / worldH);
+  // pulley-tension
+  const worldW = 6.4;
+  const worldH = 5.4;
+  const ppm = Math.min((width - 70) / worldW, (height - 60) / worldH);
   const originX = width / 2;
-  const originY = height - 74;
+  const originY = height - 44;
   return {
     pixelsPerMeter: ppm,
-    pixelsPerNewton: Math.max(4.0, Math.min(6.0, ppm * 0.065)),
+    pixelsPerNewton: Math.max(2.1, Math.min(3.1, ppm * 0.036)),
     worldToScreen: (wx, wy) => ({
       sx: originX + wx * ppm,
       sy: originY - wy * ppm,
@@ -101,14 +91,12 @@ function drawArrow(
     dashed?: boolean;
     alpha?: number;
     label?: string;
-    handle?: boolean;
-    selected?: boolean;
   },
 ) {
   const dx = x2 - x1;
   const dy = y2 - y1;
   const len = Math.hypot(dx, dy);
-  if (len < 3) return;
+  if (len < 4) return;
 
   const angle = Math.atan2(dy, dx);
   const headLen = Math.min(13, Math.max(8, len * 0.28));
@@ -121,19 +109,13 @@ function drawArrow(
   ctx.lineWidth = lineWidth;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  if (options?.dashed) {
-    ctx.setLineDash([6, 4]);
-  }
+  if (options?.dashed) ctx.setLineDash([6, 4]);
 
-  // Shaft
-  const shaftEndX = x2 - Math.cos(angle) * (headLen * 0.65);
-  const shaftEndY = y2 - Math.sin(angle) * (headLen * 0.65);
   ctx.beginPath();
   ctx.moveTo(x1, y1);
-  ctx.lineTo(shaftEndX, shaftEndY);
+  ctx.lineTo(x2 - Math.cos(angle) * (headLen * 0.65), y2 - Math.sin(angle) * (headLen * 0.65));
   ctx.stroke();
 
-  // Head
   ctx.setLineDash([]);
   ctx.beginPath();
   ctx.moveTo(x2, y2);
@@ -148,32 +130,18 @@ function drawArrow(
   ctx.closePath();
   ctx.fill();
 
-  // Interactive drag handle ring
-  if (options?.handle) {
-    ctx.beginPath();
-    ctx.arc(x2, y2, options.selected ? 11 : 8.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fill();
-    ctx.lineWidth = options.selected ? 3 : 2;
-    ctx.strokeStyle = color;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(x2, y2, 3.2, 0, Math.PI * 2);
-    ctx.fillStyle = color;
-    ctx.fill();
-  }
-
-  // Pill label
   if (options?.label) {
-    ctx.font = '700 12px "Plus Jakarta Sans", "Noto Sans JP", sans-serif';
+    ctx.font = '700 11.5px "IBM Plex Mono", "Noto Sans JP", sans-serif';
     const textW = ctx.measureText(options.label).width;
-    const padX = 6;
-    const pillW = textW + padX * 2;
+    const pillW = textW + 12;
     const pillH = 20;
-    const offsetDist = options?.handle ? 22 : 16;
-    const lx = x2 + Math.cos(angle) * offsetDist;
-    const ly = y2 + Math.sin(angle) * offsetDist;
+    const rawLx = x2 + Math.cos(angle) * 18;
+    const rawLy = y2 + Math.sin(angle) * 18;
+    const dpr = window.devicePixelRatio || 1;
+    const maxW = ctx.canvas.width / dpr;
+    const maxH = ctx.canvas.height / dpr;
+    const lx = Math.max(pillW / 2 + 8, Math.min(maxW - pillW / 2 - 8, rawLx));
+    const ly = Math.max(pillH / 2 + 8, Math.min(maxH - pillH / 2 - 8, rawLy));
 
     ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
     ctx.strokeStyle = color;
@@ -188,13 +156,49 @@ function drawArrow(
     ctx.textBaseline = 'middle';
     ctx.fillText(options.label, lx, ly + 0.5);
   }
+  ctx.restore();
+}
 
+function drawPulleyWheel(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  angleRad: number,
+) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angleRad);
+
+  ctx.fillStyle = '#E2E8F0';
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Spokes so rotation is unmistakable
+  ctx.strokeStyle = '#64748B';
+  ctx.lineWidth = 1.8;
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * (radius - 3), Math.sin(a) * (radius - 3));
+    ctx.lineTo(-Math.cos(a) * (radius - 3), -Math.sin(a) * (radius - 3));
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#1E293B';
+  ctx.beginPath();
+  ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 }
 
 export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
   stageId,
-  task,
+  problem,
   answer,
   simTime,
   maxTime,
@@ -202,9 +206,6 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
   hasSimulated,
   slowMotion,
   showReferenceVectors,
-  selectedVectorId,
-  onSelectVector,
-  onUpdateVector,
   onTogglePlay,
   onResetPlayback,
   onToggleSlowMotion,
@@ -214,26 +215,19 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [size, setSize] = useState({ width: 700, height: 430 });
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [hoverId, setHoverId] = useState<string | null>(null);
 
   const snapshot = useMemo(
-    () => computeSimulationSnapshot(stageId, task, answer, simTime, true),
-    [stageId, task, answer, simTime],
+    () => computeSimulationSnapshot(stageId, problem, answer, simTime, true),
+    [stageId, problem, answer, simTime],
   );
 
-  const effParams = useMemo(() => getEffectivePhysicsParams(task, answer), [task, answer]);
-
-  const canEditVectors = task.config.mode === 'intermediate' && !isPlaying && simTime < 0.01;
-
-  // Responsive canvas observer
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const update = () => {
       const rect = el.getBoundingClientRect();
       const w = Math.max(320, Math.floor(rect.width));
-      const h = Math.max(340, Math.min(460, Math.floor(w * 0.62)));
+      const h = Math.max(340, Math.min(450, Math.floor(w * 0.62)));
       setSize({ width: w, height: h });
     };
     update();
@@ -242,24 +236,36 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Compute object screen center for pointer vector dragging
-  const getObjectScreenCenter = () => {
-    const vp = getViewport(stageId, size.width, size.height);
-    if (stageId === 'inclined-plane') {
-      const rad = degToRad(effParams.rampAngleDeg);
-      const lift = 0.24;
-      return vp.worldToScreen(
-        snapshot.x + lift * Math.sin(rad),
-        snapshot.y + lift * Math.cos(rad),
-      );
-    }
-    if (stageId === 'projectile-motion') {
-      return vp.worldToScreen(snapshot.x, snapshot.y + 0.16);
-    }
-    return vp.worldToScreen(snapshot.x, snapshot.y + 0.32);
-  };
+  // Derive active display parameters for labels & geometry
+  const displayRampAngle =
+    problem.config.type === 'condition-predict' && problem.config.control.key === 'rampAngleDeg'
+      ? Number(answer.conditionValue ?? problem.config.control.baselineValue)
+      : (problem.physics.rampAngleDeg ?? 30);
 
-  // Render Canvas scene
+  const displayFrictionOn =
+    problem.config.type === 'condition-predict' && problem.config.control.key === 'frictionEnabled'
+      ? Boolean(answer.conditionValue ?? problem.config.control.baselineValue)
+      : problem.config.type === 'numeric-sim' && problem.config.inputKey === 'mu'
+        ? getSanitizedNumericInput(problem, answer) > 0
+        : (problem.physics.frictionEnabled ?? (problem.physics.frictionMu ?? 0) > 0);
+
+  const displayMass1 =
+    problem.config.type === 'condition-predict' && problem.config.control.key === 'mass'
+      ? Number(answer.conditionValue ?? problem.physics.mass)
+      : problem.physics.mass;
+
+  const displayMass2 =
+    problem.config.type === 'numeric-sim' && problem.config.inputKey === 'm2'
+      ? getSanitizedNumericInput(problem, answer)
+      : problem.config.type === 'condition-predict' && problem.config.control.key === 'mass2'
+        ? Number(answer.conditionValue ?? problem.physics.mass2 ?? 4.0)
+        : (problem.physics.mass2 ?? 5.0);
+
+  const displayV0 =
+    problem.config.type === 'numeric-sim' && problem.config.inputKey === 'v0'
+      ? getSanitizedNumericInput(problem, answer)
+      : (problem.physics.launchSpeed ?? 5.0);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -274,77 +280,101 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
     const { width, height } = size;
     const vp = getViewport(stageId, width, height);
 
-    // Warm crisp lab-paper canvas background (no grid-mesh clutter; subtle engineering border & ruler)
     ctx.fillStyle = '#FCFBF8';
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle elevation band at bottom
-    const floorScreenY = vp.worldToScreen(0, 0).sy;
+    const floorY = vp.worldToScreen(0, 0).sy;
     ctx.fillStyle = '#F2EFE9';
-    ctx.fillRect(0, floorScreenY, width, height - floorScreenY);
-
-    // Crisp floor line
+    ctx.fillRect(0, floorY, width, height - floorY);
     ctx.strokeStyle = '#94A3B8';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(0, floorScreenY);
-    ctx.lineTo(width, floorScreenY);
+    ctx.moveTo(0, floorY);
+    ctx.lineTo(width, floorY);
     ctx.stroke();
 
+    let vectorOrigin = { sx: width / 2, sy: height / 2 };
+
     // =========================================================================
-    // STAGE 1: INCLINED PLANE
+    // STAGE 1: INCLINED PLANE (default / ramp-pulley / push-up-ramp)
     // =========================================================================
     if (stageId === 'inclined-plane') {
-      const theta = effParams.rampAngleDeg;
-      const rampLen = effParams.rampLength;
+      const theta = displayRampAngle;
+      const rampLen = problem.physics.rampLength ?? 6.0;
       const topPt = rampToWorld(0, 0, theta, rampLen);
       const botPt = rampToWorld(rampLen, 0, theta, rampLen);
-
       const sTop = vp.worldToScreen(topPt.x, topPt.y);
       const sBot = vp.worldToScreen(botPt.x, botPt.y);
       const sCorner = vp.worldToScreen(topPt.x, botPt.y);
 
-      // Ramp body fill
+      // Ramp body
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(sTop.sx, sTop.sy);
       ctx.lineTo(sBot.sx, sBot.sy);
       ctx.lineTo(sCorner.sx, sCorner.sy);
       ctx.closePath();
-      ctx.fillStyle = effParams.frictionEnabled ? '#E7E3DA' : '#E0F2FE';
+      ctx.fillStyle = displayFrictionOn ? '#E7E3DA' : '#E0F2FE';
       ctx.fill();
       ctx.strokeStyle = '#475569';
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      // Surface texture line (rough amber dashes for friction, icy cyan sheen for frictionless)
+      // Surface friction indicator
       ctx.beginPath();
       ctx.moveTo(sTop.sx, sTop.sy);
       ctx.lineTo(sBot.sx, sBot.sy);
-      ctx.strokeStyle = effParams.frictionEnabled ? '#B45309' : '#0284C7';
-      ctx.lineWidth = effParams.frictionEnabled ? 4 : 3;
-      if (effParams.frictionEnabled) {
-        ctx.setLineDash([5, 5]);
-      }
+      ctx.strokeStyle = displayFrictionOn ? '#B45309' : '#0284C7';
+      ctx.lineWidth = displayFrictionOn ? 4 : 3;
+      if (displayFrictionOn) ctx.setLineDash([5, 5]);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Angle arc at bottom-right corner
-      const arcR = 44;
+      // Target zone along ramp (if defined, e.g., Course 1-4 Q3)
+      if (problem.physics.targetMin !== undefined && problem.physics.targetMax !== undefined) {
+        const tz1 = rampToWorld(problem.physics.targetMin, 0, theta, rampLen);
+        const tz2 = rampToWorld(problem.physics.targetMax, 0, theta, rampLen);
+        const tz1u = rampToWorld(problem.physics.targetMin, 0.55, theta, rampLen);
+        const tz2u = rampToWorld(problem.physics.targetMax, 0.55, theta, rampLen);
+        const p1 = vp.worldToScreen(tz1.x, tz1.y);
+        const p2 = vp.worldToScreen(tz2.x, tz2.y);
+        const p1u = vp.worldToScreen(tz1u.x, tz1u.y);
+        const p2u = vp.worldToScreen(tz2u.x, tz2u.y);
+
+        ctx.beginPath();
+        ctx.moveTo(p1.sx, p1.sy);
+        ctx.lineTo(p2.sx, p2.sy);
+        ctx.lineTo(p2u.sx, p2u.sy);
+        ctx.lineTo(p1u.sx, p1u.sy);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(5, 150, 105, 0.18)';
+        ctx.fill();
+        ctx.strokeStyle = '#059669';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        const mid = vp.worldToScreen((tz1u.x + tz2u.x) / 2, (tz1u.y + tz2u.y) / 2 + 0.18);
+        ctx.fillStyle = '#047857';
+        ctx.font = '700 11px "Noto Sans JP", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('目標ゾーン', mid.sx, mid.sy);
+      }
+
+      // Angle arc
+      const arcR = 40;
       ctx.beginPath();
       ctx.arc(sBot.sx, sBot.sy, arcR, Math.PI, Math.PI + degToRad(theta), false);
       ctx.strokeStyle = '#334155';
       ctx.lineWidth = 1.6;
       ctx.stroke();
-
       ctx.fillStyle = '#1E293B';
-      ctx.font = '700 13px "IBM Plex Mono", monospace';
+      ctx.font = '700 12px "IBM Plex Mono", monospace';
       ctx.textAlign = 'right';
-      ctx.fillText(`θ = ${theta}°`, sBot.sx - arcR - 8, sBot.sy - 8);
+      ctx.fillText(`angle=${theta}°`, sBot.sx - arcR - 6, sBot.sy - 8);
 
       // Meter ticks along ramp
       for (let m = 1; m <= 5; m++) {
-        const pt = rampToWorld(m, -0.14, theta, rampLen);
+        const pt = rampToWorld(m, -0.16, theta, rampLen);
         const sp = vp.worldToScreen(pt.x, pt.y);
         ctx.fillStyle = '#64748B';
         ctx.font = '600 10px "IBM Plex Mono", monospace';
@@ -353,50 +383,73 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
       }
       ctx.restore();
 
-      // Positive direction guide for Advanced
-      if (task.config.mode === 'advanced') {
-        const g1 = vp.worldToScreen(
-          rampToWorld(0.6, 0.9, theta, rampLen).x,
-          rampToWorld(0.6, 0.9, theta, rampLen).y,
-        );
-        const g2 = vp.worldToScreen(
-          rampToWorld(1.8, 0.9, theta, rampLen).x,
-          rampToWorld(1.8, 0.9, theta, rampLen).y,
-        );
-        drawArrow(ctx, g1.sx, g1.sy, g2.sx, g2.sy, '#475569', {
-          lineWidth: 2,
-          dashed: true,
-          label: '正の向き (+)',
-        });
+      const blockWorldCenter = {
+        x: snapshot.x + 0.24 * Math.sin(degToRad(theta)),
+        y: snapshot.y + 0.24 * Math.cos(degToRad(theta)),
+      };
+      const blockScreen = vp.worldToScreen(blockWorldCenter.x, blockWorldCenter.y);
+      vectorOrigin = blockScreen;
+
+      // Ramp-pulley variant: draw top apex pulley wheel, rope, and hanging counterweight m2!
+      if (problem.physics.sceneVariant === 'ramp-pulley') {
+        const wheelWorld = { x: topPt.x - 0.16, y: topPt.y + 0.26 };
+        const wheelScreen = vp.worldToScreen(wheelWorld.x, wheelWorld.y);
+        const wheelR = 14;
+        const delta = snapshot.pulleyDelta ?? 0;
+        const hangYWorld = Math.max(0.45, Math.min(wheelWorld.y - 0.55, wheelWorld.y - 1.55 - delta));
+        const hangScreen = vp.worldToScreen(wheelWorld.x - 0.16, hangYWorld);
+
+        // Rope from block to pulley & down to hanging weight
+        ctx.save();
+        ctx.strokeStyle = '#92400E';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(blockScreen.sx, blockScreen.sy);
+        ctx.lineTo(wheelScreen.sx + 4, wheelScreen.sy - wheelR + 2);
+        ctx.moveTo(wheelScreen.sx - wheelR + 2, wheelScreen.sy);
+        ctx.lineTo(hangScreen.sx, hangScreen.sy - 16);
+        ctx.stroke();
+
+        // Pulley bracket
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(sTop.sx, sTop.sy);
+        ctx.lineTo(wheelScreen.sx, wheelScreen.sy);
+        ctx.stroke();
+
+        drawPulleyWheel(ctx, wheelScreen.sx, wheelScreen.sy, wheelR, -(snapshot.pulleyAngleRad ?? 0));
+
+        // Hanging counterweight m2
+        ctx.fillStyle = '#0891B2';
+        ctx.strokeStyle = '#0F172A';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(hangScreen.sx - 22, hangScreen.sy - 16, 44, 34, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '700 10.5px "IBM Plex Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`m2`, hangScreen.sx, hangScreen.sy - 5);
+        ctx.fillText(`${displayMass2.toFixed(1)}kg`, hangScreen.sx, hangScreen.sy + 8);
+        ctx.restore();
       }
 
-      // Draw ghost trail & ghost block (Beginner: player prediction; Inter/Adv: true reference)
-      if (
-        (hasSimulated || simTime > 0) &&
-        task.config.mode !== 'challenge'
-      ) {
-        if (snapshot.ghostTrail.length > 1) {
-          ctx.save();
-          ctx.strokeStyle = '#64748B';
-          ctx.lineWidth = 2;
-          ctx.setLineDash([5, 5]);
-          ctx.beginPath();
-          snapshot.ghostTrail.forEach((pt, idx) => {
-            const p = vp.worldToScreen(pt.x, pt.y + 0.24);
-            if (idx === 0) ctx.moveTo(p.sx, p.sy);
-            else ctx.lineTo(p.sx, p.sy);
-          });
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        const gCenter = vp.worldToScreen(
-          snapshot.ghostX + 0.24 * Math.sin(degToRad(theta)),
-          snapshot.ghostY + 0.24 * Math.cos(degToRad(theta)),
+      // Ghost block (expected/baseline/prediction)
+      if (hasSimulated || simTime > 0) {
+        const gTheta =
+          problem.config.type === 'condition-predict' && problem.config.control.key === 'rampAngleDeg'
+            ? Number(problem.config.control.baselineValue)
+            : theta;
+        const gc = vp.worldToScreen(
+          snapshot.ghostX + 0.24 * Math.sin(degToRad(gTheta)),
+          snapshot.ghostY + 0.24 * Math.cos(degToRad(gTheta)),
         );
         ctx.save();
-        ctx.translate(gCenter.sx, gCenter.sy);
-        ctx.rotate(degToRad(theta));
+        ctx.translate(gc.sx, gc.sy);
+        ctx.rotate(degToRad(gTheta));
         ctx.strokeStyle = '#475569';
         ctx.fillStyle = 'rgba(100, 116, 139, 0.14)';
         ctx.lineWidth = 2;
@@ -410,63 +463,27 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
         ctx.font = '700 10px "Noto Sans JP", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(
-          task.config.mode === 'beginner' ? '予想' : '正解',
+          problem.config.type === 'choice'
+            ? '予想'
+            : problem.config.type === 'condition-predict'
+              ? '基準'
+              : '目標',
           0,
           -24,
         );
         ctx.restore();
       }
 
-      // Beginner pre-simulation prediction preview arrow
-      if (task.config.mode === 'beginner' && !hasSimulated && answer.selectedOptionId) {
-        const c = getObjectScreenCenter();
-        const opt = task.config.options.find((o) => o.id === answer.selectedOptionId);
-        if (opt?.ghostBehavior === 'down_slope') {
-          const d = polarToVec(74, -theta);
-          drawArrow(ctx, c.sx, c.sy, c.sx + d.x, c.sy - d.y, '#0E7490', {
-            dashed: true,
-            label: 'あなたの予想',
-          });
-        } else if (opt?.ghostBehavior === 'up_slope') {
-          const d = polarToVec(74, 180 - theta);
-          drawArrow(ctx, c.sx, c.sy, c.sx + d.x, c.sy - d.y, '#0E7490', {
-            dashed: true,
-            label: 'あなたの予想',
-          });
-        } else if (opt?.ghostBehavior === 'vertical_drop') {
-          drawArrow(ctx, c.sx, c.sy, c.sx, c.sy + 74, '#0E7490', {
-            dashed: true,
-            label: 'あなたの予想',
-          });
-        } else if (opt?.ghostBehavior === 'stay') {
-          ctx.save();
-          ctx.strokeStyle = '#0E7490';
-          ctx.lineWidth = 2;
-          ctx.setLineDash([4, 4]);
-          ctx.beginPath();
-          ctx.arc(c.sx, c.sy, 34, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.fillStyle = '#0E7490';
-          ctx.font = '700 11px "Noto Sans JP", sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText('予想：静止', c.sx, c.sy - 42);
-          ctx.restore();
-        }
-      }
-
       // Active block
-      const blockCenter = getObjectScreenCenter();
       ctx.save();
-      ctx.translate(blockCenter.sx, blockCenter.sy);
+      ctx.translate(blockScreen.sx, blockScreen.sy);
       ctx.rotate(degToRad(theta));
-
       if (snapshot.sankThroughSurface && simTime > 0.05) {
-        ctx.fillStyle = 'rgba(217, 72, 59, 0.18)';
+        ctx.fillStyle = 'rgba(217, 72, 59, 0.2)';
         ctx.beginPath();
         ctx.arc(0, 0, 38, 0, Math.PI * 2);
         ctx.fill();
       }
-
       ctx.fillStyle = '#1E293B';
       ctx.strokeStyle = '#0F172A';
       ctx.lineWidth = 2;
@@ -474,91 +491,33 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
       ctx.roundRect(-24, -18, 48, 36, 6);
       ctx.fill();
       ctx.stroke();
-
       ctx.fillStyle = '#F8FAFC';
       ctx.font = '700 11px "IBM Plex Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`${effParams.mass.toFixed(1)}kg`, 0, 0);
+      ctx.fillText(`${displayMass1.toFixed(1)}kg`, 0, 0);
       ctx.restore();
-
-      // Challenge mode live force balance indicator bar (top-right inside canvas)
-      if (task.config.mode === 'challenge') {
-        const rad = degToRad(theta);
-        const mgSin = effParams.mass * effParams.gravity * Math.sin(rad);
-        const maxF = effParams.frictionEnabled
-          ? effParams.frictionMu * effParams.mass * effParams.gravity * Math.cos(rad)
-          : 0;
-        const boxW = 215;
-        const boxH = 82;
-        const bx = width - boxW - 14;
-        const by = 14;
-
-        ctx.save();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
-        ctx.strokeStyle = '#CBD5E1';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.roundRect(bx, by, boxW, boxH, 10);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = '#334155';
-        ctx.font = '700 11px "Noto Sans JP", sans-serif';
-        ctx.textAlign = 'left';
-        ctx.fillText('斜面方向の力の比較', bx + 12, by + 18);
-
-        const maxScale = Math.max(25, mgSin, maxF);
-        const barMaxW = 112;
-
-        // mg sinθ bar
-        ctx.fillStyle = FORCE_COLORS.gravity;
-        ctx.font = '600 10px "IBM Plex Mono", monospace';
-        ctx.fillText(`mg sinθ ${mgSin.toFixed(1)}N`, bx + 12, by + 39);
-        ctx.fillStyle = '#F1F5F9';
-        ctx.fillRect(bx + 92, by + 31, barMaxW, 10);
-        ctx.fillStyle = FORCE_COLORS.gravity;
-        ctx.fillRect(bx + 92, by + 31, (mgSin / maxScale) * barMaxW, 10);
-
-        // μN bar
-        ctx.fillStyle = FORCE_COLORS.friction;
-        ctx.fillText(`最大摩擦 ${maxF.toFixed(1)}N`, bx + 12, by + 58);
-        ctx.fillStyle = '#F1F5F9';
-        ctx.fillRect(bx + 92, by + 50, barMaxW, 10);
-        ctx.fillStyle = FORCE_COLORS.friction;
-        ctx.fillRect(bx + 92, by + 50, (maxF / maxScale) * barMaxW, 10);
-
-        const stays = mgSin <= maxF + 1e-6;
-        ctx.fillStyle = stays ? '#059669' : '#D9483B';
-        ctx.font = '700 10px "Noto Sans JP", sans-serif';
-        ctx.fillText(stays ? '判定状態：静止（つり合い）' : '判定状態：滑り出す', bx + 12, by + 74);
-        ctx.restore();
-      }
     }
 
     // =========================================================================
     // STAGE 2: PROJECTILE MOTION
     // =========================================================================
     if (stageId === 'projectile-motion') {
-      const h = effParams.launchHeight;
-      const v0 = effParams.launchSpeed;
+      const h = problem.physics.launchHeight ?? 3.2;
       const platTop = vp.worldToScreen(0, h);
       const platFloor = vp.worldToScreen(0, 0);
 
-      // Launch table
       ctx.fillStyle = '#CBD5E1';
       ctx.strokeStyle = '#475569';
       ctx.lineWidth = 2;
       ctx.fillRect(14, platTop.sy, platTop.sx - 14, platFloor.sy - platTop.sy);
       ctx.strokeRect(14, platTop.sy, platTop.sx - 14, platFloor.sy - platTop.sy);
 
-      // Height dimension label
       ctx.fillStyle = '#334155';
       ctx.font = '700 12px "IBM Plex Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText(`h = ${h.toFixed(1)}m`, (14 + platTop.sx) / 2, (platTop.sy + platFloor.sy) / 2);
+      ctx.fillText(`h=${h.toFixed(1)}m`, (14 + platTop.sx) / 2, (platTop.sy + platFloor.sy) / 2);
 
-      // Distance scale ticks
       for (let m = 0; m <= 7; m++) {
         const pt = vp.worldToScreen(m, 0);
         ctx.strokeStyle = '#94A3B8';
@@ -567,32 +526,29 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
         ctx.moveTo(pt.sx, pt.sy);
         ctx.lineTo(pt.sx, pt.sy + 7);
         ctx.stroke();
-
         ctx.fillStyle = '#475569';
         ctx.font = '600 11px "IBM Plex Mono", monospace';
         ctx.textAlign = 'center';
         ctx.fillText(`${m}m`, pt.sx, pt.sy + 21);
       }
 
-      // Target landing zone
-      const tMin = task.physics.targetMin ?? 3.6;
-      const tMax = task.physics.targetMax ?? 4.4;
-      const tzLeft = vp.worldToScreen(tMin, 0);
-      const tzRight = vp.worldToScreen(tMax, 0);
-      ctx.save();
-      ctx.fillStyle = 'rgba(5, 150, 105, 0.2)';
+      // Target basket
+      const tMin = problem.physics.targetMin ?? 3.6;
+      const tMax = problem.physics.targetMax ?? 4.4;
+      const zl = vp.worldToScreen(tMin, 0);
+      const zr = vp.worldToScreen(tMax, 0);
+      ctx.fillStyle = 'rgba(5, 150, 105, 0.22)';
       ctx.strokeStyle = '#059669';
       ctx.lineWidth = 2;
-      ctx.fillRect(tzLeft.sx, tzLeft.sy - 12, tzRight.sx - tzLeft.sx, 12);
-      ctx.strokeRect(tzLeft.sx, tzLeft.sy - 12, tzRight.sx - tzLeft.sx, 12);
+      ctx.fillRect(zl.sx, zl.sy - 12, zr.sx - zl.sx, 12);
+      ctx.strokeRect(zl.sx, zl.sy - 12, zr.sx - zl.sx, 12);
       ctx.fillStyle = '#047857';
       ctx.font = '700 11px "Noto Sans JP", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('目標ターゲット', (tzLeft.sx + tzRight.sx) / 2, tzLeft.sy - 18);
-      ctx.restore();
+      ctx.fillText('目標ターゲット', (zl.sx + zr.sx) / 2, zl.sy - 18);
 
-      // Ghost trail (strobe dots)
-      if ((hasSimulated || simTime > 0) && task.config.mode !== 'challenge') {
+      // Ghost trail
+      if (hasSimulated || simTime > 0) {
         ctx.save();
         ctx.strokeStyle = '#64748B';
         ctx.lineWidth = 2;
@@ -605,26 +561,20 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
         });
         ctx.stroke();
         ctx.setLineDash([]);
-
         const gc = vp.worldToScreen(snapshot.ghostX, snapshot.ghostY + 0.16);
-        ctx.fillStyle = 'rgba(100, 116, 139, 0.22)';
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.2)';
         ctx.strokeStyle = '#475569';
-        ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(gc.sx, gc.sy, 11, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = '#475569';
-        ctx.font = '700 10px "Noto Sans JP", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(task.config.mode === 'beginner' ? '予想' : '正解', gc.sx, gc.sy - 16);
         ctx.restore();
       }
 
-      // Active ball strobe trail
+      // Active strobe trail
       if (snapshot.trail.length > 1) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(2, 132, 199, 0.45)';
+        ctx.strokeStyle = 'rgba(2, 132, 199, 0.5)';
         ctx.lineWidth = 2;
         ctx.beginPath();
         snapshot.trail.forEach((pt, idx) => {
@@ -633,7 +583,6 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
           else ctx.lineTo(sp.sx, sp.sy);
         });
         ctx.stroke();
-
         snapshot.trail.forEach((pt, idx) => {
           if (idx === snapshot.trail.length - 1) return;
           const sp = vp.worldToScreen(pt.x, pt.y + 0.16);
@@ -645,18 +594,17 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
         ctx.restore();
       }
 
-      // Initial velocity indicator arrow at t = 0
-      if (simTime < 0.05) {
-        const c = getObjectScreenCenter();
-        drawArrow(ctx, c.sx, c.sy, c.sx + v0 * 11, c.sy, FORCE_COLORS.velocity, {
+      const bc = vp.worldToScreen(snapshot.x, snapshot.y + 0.16);
+      vectorOrigin = bc;
+
+      if (simTime < 0.04) {
+        drawArrow(ctx, bc.sx, bc.sy, bc.sx + displayV0 * 10, bc.sy, FORCE_COLORS.velocity, {
           dashed: true,
-          lineWidth: 2.5,
-          label: `初速度 v₀=${v0.toFixed(1)}m/s`,
+          lineWidth: 2.4,
+          label: `v0=${displayV0.toFixed(1)}m/s`,
         });
       }
 
-      // Active ball
-      const bc = getObjectScreenCenter();
       ctx.save();
       ctx.fillStyle = '#0284C7';
       ctx.strokeStyle = '#0F172A';
@@ -666,135 +614,132 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '700 9px "IBM Plex Mono", monospace';
+      ctx.font = '700 9.5px "IBM Plex Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`${effParams.mass.toFixed(1)}`, bc.sx, bc.sy + 0.5);
+      ctx.fillText(`${displayMass1.toFixed(1)}`, bc.sx, bc.sy + 0.5);
       ctx.restore();
     }
 
     // =========================================================================
-    // STAGE 3: TUG OF WAR
+    // STAGE 3: PULLEY & TENSION
     // =========================================================================
-    if (stageId === 'tug-of-war') {
-      // Scale ticks -3m to +3m
-      for (let m = -3; m <= 3; m++) {
-        const pt = vp.worldToScreen(m, 0);
-        ctx.strokeStyle = m === 0 ? '#334155' : '#94A3B8';
-        ctx.lineWidth = m === 0 ? 2 : 1.3;
-        ctx.beginPath();
-        ctx.moveTo(pt.sx, pt.sy - (m === 0 ? 8 : 0));
-        ctx.lineTo(pt.sx, pt.sy + 8);
-        ctx.stroke();
+    if (stageId === 'pulley-tension') {
+      const wheelCenter = vp.worldToScreen(0, 4.35);
+      const wheelR = 26;
+      const leftX = wheelCenter.sx - wheelR;
+      const rightX = wheelCenter.sx + wheelR;
 
-        ctx.fillStyle = '#475569';
-        ctx.font = '600 11px "IBM Plex Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(`${m > 0 ? `+${m}` : m}m`, pt.sx, pt.sy + 23);
-      }
+      // Ceiling beam & support rod
+      ctx.fillStyle = '#CBD5E1';
+      ctx.fillRect(wheelCenter.sx - 120, 12, 240, 14);
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(wheelCenter.sx - 120, 12, 240, 14);
 
-      // Target zone (for Intermediate, Advanced, Challenge)
-      if (task.physics.targetMin !== undefined && task.physics.targetMax !== undefined) {
-        const zl = vp.worldToScreen(task.physics.targetMin, 0);
-        const zr = vp.worldToScreen(task.physics.targetMax, 0);
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(wheelCenter.sx, 26);
+      ctx.lineTo(wheelCenter.sx, wheelCenter.sy);
+      ctx.stroke();
+
+      const delta = snapshot.pulleyDelta ?? 0;
+      const leftWorldY = Math.max(0.55, Math.min(3.85, 2.2 + delta));
+      const rightWorldY = Math.max(0.55, Math.min(3.85, 2.2 - delta));
+      const leftPos = vp.worldToScreen(0, leftWorldY);
+      const rightPos = vp.worldToScreen(0, rightWorldY);
+
+      // Height reference line (y = 2.2m start height)
+      const startY = vp.worldToScreen(0, 2.2).sy;
+      ctx.save();
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(leftX - 75, startY);
+      ctx.lineTo(rightX + 75, startY);
+      ctx.stroke();
+      ctx.restore();
+
+      // Ghost height indicators
+      if (hasSimulated || simTime > 0) {
+        const gDelta = snapshot.ghostPulleyDelta ?? 0;
+        const gLeftY = vp.worldToScreen(0, Math.max(0.55, Math.min(3.85, 2.2 + gDelta))).sy;
+        const gRightY = vp.worldToScreen(0, Math.max(0.55, Math.min(3.85, 2.2 - gDelta))).sy;
         ctx.save();
-        ctx.fillStyle = 'rgba(5, 150, 105, 0.16)';
-        ctx.strokeStyle = '#059669';
-        ctx.lineWidth = 2;
-        ctx.fillRect(zl.sx, zl.sy - 68, zr.sx - zl.sx, 68);
-        ctx.strokeRect(zl.sx, zl.sy - 68, zr.sx - zl.sx, 68);
-        ctx.fillStyle = '#047857';
-        ctx.font = '700 11px "Noto Sans JP", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('目標ゾーン', (zl.sx + zr.sx) / 2, zl.sy - 76);
-        ctx.restore();
-      }
-
-      // Ghost cart
-      if ((hasSimulated || simTime > 0) && task.config.mode !== 'challenge') {
-        const gc = vp.worldToScreen(snapshot.ghostX, snapshot.ghostY + 0.32);
-        ctx.save();
-        ctx.strokeStyle = '#475569';
-        ctx.fillStyle = 'rgba(100, 116, 139, 0.15)';
+        ctx.strokeStyle = '#64748B';
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.14)';
         ctx.lineWidth = 2;
         ctx.setLineDash([5, 4]);
         ctx.beginPath();
-        ctx.roundRect(gc.sx - 34, gc.sy - 20, 68, 36, 7);
+        ctx.roundRect(leftX - 28, gLeftY - 20, 56, 40, 6);
+        ctx.roundRect(rightX - 28, gRightY - 20, 56, 40, 6);
         ctx.fill();
         ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = '#475569';
-        ctx.font = '700 10px "Noto Sans JP", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(task.config.mode === 'beginner' ? '予想' : '正解', gc.sx, gc.sy - 28);
         ctx.restore();
       }
 
-      // Active cart + ropes
-      const cc = getObjectScreenCenter();
-      // Left & right ropes
+      // Rope over pulley
       ctx.save();
-      ctx.strokeStyle = '#A16207';
+      ctx.strokeStyle = '#92400E';
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.moveTo(22, cc.sy);
-      ctx.lineTo(cc.sx - 34, cc.sy);
-      ctx.moveTo(cc.sx + 34, cc.sy);
-      ctx.lineTo(width - 22, cc.sy);
+      ctx.moveTo(leftX, leftPos.sy - 20);
+      ctx.lineTo(leftX, wheelCenter.sy);
+      ctx.arc(wheelCenter.sx, wheelCenter.sy, wheelR, Math.PI, 0, false);
+      ctx.lineTo(rightX, rightPos.sy - 20);
       ctx.stroke();
+      ctx.restore();
 
-      // Cart body
+      // Rotating pulley wheel
+      drawPulleyWheel(ctx, wheelCenter.sx, wheelCenter.sy, wheelR, snapshot.pulleyAngleRad ?? 0);
+
+      // Left weight m1
+      ctx.save();
       ctx.fillStyle = '#1E293B';
       ctx.strokeStyle = '#0F172A';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.roundRect(cc.sx - 34, cc.sy - 20, 68, 36, 7);
+      ctx.roundRect(leftX - 28, leftPos.sy - 20, 56, 40, 7);
       ctx.fill();
       ctx.stroke();
-
-      // Wheels
-      ctx.fillStyle = '#475569';
-      ctx.beginPath();
-      ctx.arc(cc.sx - 20, cc.sy + 20, 7, 0, Math.PI * 2);
-      ctx.arc(cc.sx + 20, cc.sy + 20, 7, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#F8FAFC';
-      ctx.font = '700 12px "IBM Plex Mono", monospace';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 11px "IBM Plex Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`${effParams.mass.toFixed(1)} kg`, cc.sx, cc.sy - 1);
+      ctx.fillText('m1', leftX, leftPos.sy - 6);
+      ctx.fillText(`${displayMass1.toFixed(1)}kg`, leftX, leftPos.sy + 8);
+
+      // Right weight m2
+      ctx.fillStyle = '#0891B2';
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(rightX - 28, rightPos.sy - 20, 56, 40, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText('m2', rightX, rightPos.sy - 6);
+      ctx.fillText(`${displayMass2.toFixed(1)}kg`, rightX, rightPos.sy + 8);
       ctx.restore();
 
-      // Velocity arrow above cart while moving
-      if (Math.abs(snapshot.vx) > 0.15) {
-        drawArrow(ctx, cc.sx, cc.sy - 36, cc.sx + snapshot.vx * 18, cc.sy - 36, FORCE_COLORS.velocity, {
-          lineWidth: 2.5,
-          label: `v = ${snapshot.vx.toFixed(1)} m/s`,
-        });
-      }
+      // Force vectors attach to left weight m1
+      vectorOrigin = { sx: leftX, sy: leftPos.sy };
     }
 
     // =========================================================================
     // FORCE VECTORS OVERLAY
     // =========================================================================
-    const center = getObjectScreenCenter();
-    const shouldShowVectors =
-      task.config.mode === 'intermediate' ||
-      hasSimulated ||
-      simTime > 0 ||
-      task.config.mode === 'challenge';
+    const showVectors =
+      problem.config.type === 'vector-directions' || hasSimulated || simTime > 0;
 
-    if (shouldShowVectors) {
-      // Optional reference overlay (after simulation in Intermediate mode)
-      if (
-        showReferenceVectors &&
-        hasSimulated &&
-        task.config.mode === 'intermediate'
-      ) {
-        for (const rv of task.config.referenceVectors) {
+    if (showVectors) {
+      if (showReferenceVectors && hasSimulated && problem.config.type === 'vector-directions') {
+        const expectedVecs = buildExpectedVectors(problem, displayRampAngle);
+        for (const rv of expectedVecs) {
           const d = polarToVec(rv.magnitude * vp.pixelsPerNewton, rv.angleDeg);
-          drawArrow(ctx, center.sx, center.sy, center.sx + d.x, center.sy - d.y, rv.color, {
+          drawArrow(ctx, vectorOrigin.sx, vectorOrigin.sy, vectorOrigin.sx + d.x, vectorOrigin.sy - d.y, rv.color, {
             lineWidth: 2.5,
             dashed: true,
             alpha: 0.55,
@@ -803,159 +748,67 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
         }
       }
 
-      // Draw active vectors
-      const vectorsToDraw =
-        task.config.mode === 'intermediate'
-          ? [...task.config.fixedVectors, ...answer.vectors]
-          : snapshot.activeForces;
-
-      for (const vec of vectorsToDraw) {
+      for (const vec of snapshot.activeForces) {
         const d = polarToVec(vec.magnitude * vp.pixelsPerNewton, vec.angleDeg);
-        const isEditable = canEditVectors && !vec.fixed;
-        const isSelected = vec.id === selectedVectorId || vec.id === draggingId || vec.id === hoverId;
-        drawArrow(ctx, center.sx, center.sy, center.sx + d.x, center.sy - d.y, vec.color, {
-          lineWidth: isSelected ? 4 : 3,
-          handle: isEditable,
-          selected: isSelected,
+        drawArrow(ctx, vectorOrigin.sx, vectorOrigin.sy, vectorOrigin.sx + d.x, vectorOrigin.sy - d.y, vec.color, {
+          lineWidth: 3.2,
           label: `${vec.symbol} ${vec.magnitude.toFixed(0)}N`,
         });
       }
 
-      // Draw Net Force vector when meaningful
-      const net = sumForceVectors(vectorsToDraw);
-      if (net.magnitude > 0.6 && (task.config.mode === 'intermediate' || hasSimulated)) {
+      // Net force preview
+      const net = sumRenderedForces(snapshot.activeForces);
+      if (net.magnitude > 0.6 && (problem.config.type === 'vector-directions' || hasSimulated)) {
         const nd = polarToVec(net.magnitude * vp.pixelsPerNewton, net.angleDeg);
-        drawArrow(ctx, center.sx, center.sy, center.sx + nd.x, center.sy - nd.y, FORCE_COLORS.netForce, {
-          lineWidth: 3.5,
-          dashed: true,
-          alpha: 0.92,
-          label: `合力 ${net.magnitude.toFixed(1)}N`,
-        });
+        drawArrow(
+          ctx,
+          vectorOrigin.sx,
+          vectorOrigin.sy,
+          vectorOrigin.sx + nd.x,
+          vectorOrigin.sy - nd.y,
+          FORCE_COLORS.net,
+          {
+            lineWidth: 3.4,
+            dashed: true,
+            alpha: 0.9,
+            label: `F_net ${net.magnitude.toFixed(1)}N`,
+          },
+        );
       }
     }
 
-    // Visual warning badge on canvas when wrong hypothesis causes unphysical event
+    // Unphysical event warning overlay
     if (simTime > 0.08 && (snapshot.sankThroughSurface || snapshot.liftedOffSurface)) {
       const msg = snapshot.sankThroughSurface
-        ? '斜面にめり込んでいます！（垂直抗力が不足）'
+        ? '斜面にめり込んでいます！（N_force が不足・向き違い）'
         : '面から浮き上がっています！（上向きの力が過大）';
       ctx.save();
       ctx.fillStyle = 'rgba(217, 72, 59, 0.94)';
       ctx.beginPath();
-      ctx.roundRect(14, 14, 300, 32, 8);
+      ctx.roundRect(14, 14, 330, 32, 8);
       ctx.fill();
       ctx.fillStyle = '#FFFFFF';
       ctx.font = '700 12px "Noto Sans JP", sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(msg, 26, 30);
+      ctx.fillText(msg, 24, 30);
       ctx.restore();
     }
   }, [
     size,
     stageId,
-    task,
+    problem,
     answer,
     snapshot,
-    effParams,
     simTime,
     hasSimulated,
-    canEditVectors,
     showReferenceVectors,
-    selectedVectorId,
-    draggingId,
-    hoverId,
+    displayRampAngle,
+    displayFrictionOn,
+    displayMass1,
+    displayMass2,
+    displayV0,
   ]);
-
-  // Pointer handlers for interactive vector arrowhead dragging
-  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return {
-      px: e.clientX - rect.left,
-      py: e.clientY - rect.top,
-    };
-  };
-
-  const findHitVector = (px: number, py: number): ForceVector | null => {
-    if (!canEditVectors) return null;
-    const vp = getViewport(stageId, size.width, size.height);
-    const center = getObjectScreenCenter();
-    let best: ForceVector | null = null;
-    let bestDist = 30;
-    for (const vec of answer.vectors) {
-      if (vec.fixed) continue;
-      const d = polarToVec(vec.magnitude * vp.pixelsPerNewton, vec.angleDeg);
-      const tipX = center.sx + d.x;
-      const tipY = center.sy - d.y;
-      const dist = Math.hypot(px - tipX, py - tipY);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = vec;
-      }
-    }
-    return best;
-  };
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!canEditVectors) return;
-    const { px, py } = getCanvasPoint(e);
-    const hit = findHitVector(px, py);
-    if (hit) {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      setDraggingId(hit.id);
-      onSelectVector(hit.id);
-    } else {
-      onSelectVector(null);
-    }
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!canEditVectors) return;
-    const { px, py } = getCanvasPoint(e);
-
-    if (!draggingId) {
-      const hit = findHitVector(px, py);
-      setHoverId(hit ? hit.id : null);
-      return;
-    }
-
-    const vp = getViewport(stageId, size.width, size.height);
-    const center = getObjectScreenCenter();
-    const dx = px - center.sx;
-    const dy = -(py - center.sy); // math +y is up
-
-    const { magnitude: rawPx, angleDeg: rawAngle } = vecToPolar(dx, dy);
-    const theta = effParams.rampAngleDeg;
-    const snapAngles =
-      stageId === 'inclined-plane'
-        ? [0, 90, 180, -90, -theta, 90 - theta, 180 - theta, -90 - theta]
-        : [0, 90, 180, -90, 45, 135, -45, -135];
-
-    const snappedAngle = snapAngleDeg(normalizeAngleDeg(rawAngle), snapAngles, 7);
-    const maxMag =
-      task.config.mode === 'intermediate'
-        ? (task.config.palette.find((p) =>
-            answer.vectors.find((v) => v.id === draggingId)?.kind === p.kind,
-          )?.maxMagnitude ?? 30)
-        : 30;
-    const newMag = clamp(Math.round((rawPx / vp.pixelsPerNewton) * 2) / 2, 1, maxMag);
-
-    onUpdateVector(draggingId, {
-      angleDeg: snappedAngle,
-      magnitude: newMag,
-    });
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (draggingId) {
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore if pointer already released
-      }
-      setDraggingId(null);
-    }
-  };
 
   const netMag = Math.hypot(snapshot.netFx, snapshot.netFy);
 
@@ -965,14 +818,16 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
         <div className="canvas-legend">
           <span className="legend-item">
             <span className="legend-dot solid" />
-            {task.config.mode === 'beginner' ? '実際の動き' : '実験結果（あなたのモデル）'}
+            {problem.config.type === 'choice' ? '実際の物理現象' : '実験結果（入力を反映）'}
           </span>
-          {task.config.mode !== 'challenge' && (
-            <span className="legend-item">
-              <span className="legend-dot dashed" />
-              {task.config.mode === 'beginner' ? 'あなたの予想' : '正しい物理軌道'}
-            </span>
-          )}
+          <span className="legend-item">
+            <span className="legend-dot dashed" />
+            {problem.config.type === 'choice'
+              ? 'あなたの予想'
+              : problem.config.type === 'condition-predict'
+                ? '基準条件ゴースト'
+                : '目標・正解ゴースト'}
+          </span>
         </div>
 
         <div className="telemetry-strip" aria-live="polite">
@@ -988,27 +843,12 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
         </div>
       </div>
 
-      <div
-        ref={containerRef}
-        className={`canvas-stage-wrap ${canEditVectors ? 'editable' : ''} ${
-          hoverId || draggingId ? 'grabbing-ready' : ''
-        }`}
-      >
+      <div ref={containerRef} className="canvas-stage-wrap">
         <canvas
           ref={canvasRef}
           id="physics-simulation-canvas"
           style={{ width: size.width, height: size.height }}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
         />
-
-        {canEditVectors && answer.vectors.length > 0 && (
-          <div className="canvas-tip-pill">
-            矢印の丸ハンドルをドラッグして向きと大きさを調整できます
-          </div>
-        )}
       </div>
 
       <div className="canvas-controls">
@@ -1018,7 +858,6 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
             id="btn-canvas-play-pause"
             className="ctrl-btn"
             onClick={onTogglePlay}
-            title={isPlaying ? '一時停止' : '再生'}
           >
             {isPlaying ? '⏸ 一時停止' : '▶ 再生'}
           </button>
@@ -1027,9 +866,8 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
             id="btn-canvas-reset"
             className="ctrl-btn"
             onClick={onResetPlayback}
-            title="t = 0 に戻す"
           >
-            ↺ 最初へ
+            ↺ リセット
           </button>
           <button
             type="button"
@@ -1038,7 +876,7 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
             onClick={onToggleSlowMotion}
             aria-pressed={slowMotion}
           >
-            🐢 スロー {slowMotion ? 'ON (0.25x)' : 'OFF'}
+            🐢 0.25xスロー {slowMotion ? 'ON' : 'OFF'}
           </button>
         </div>
 
@@ -1055,7 +893,7 @@ export const PhysicsCanvas: React.FC<PhysicsCanvasProps> = ({
           />
         </div>
 
-        {hasSimulated && task.config.mode === 'intermediate' && (
+        {hasSimulated && problem.config.type === 'vector-directions' && (
           <button
             type="button"
             id="btn-toggle-ref-vectors"

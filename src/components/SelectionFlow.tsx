@@ -1,19 +1,20 @@
 import React from 'react';
-import { DIFFICULTIES, FIELDS, LEVELS } from '../data/catalog';
-import { getStageById, getStagesBySelection } from '../data/stages';
-import type { DifficultyId, FieldId, LevelId, StageId } from '../types/physics';
+import { FIELDS, LEVELS } from '../data/catalog';
+import { getStagesBySelection } from '../data/stages';
+import { isCourseCleared } from '../engine/progress';
+import type { CourseProgressState, FieldId, LevelId, StageId } from '../types/physics';
 import type { ScreenStep } from './HeaderNav';
 
 interface SelectionFlowProps {
-  step: Exclude<ScreenStep, 'play'>;
+  step: Extract<ScreenStep, 'level' | 'field' | 'stage'>;
   levelId: LevelId | null;
   fieldId: FieldId | null;
-  stageId: StageId | null;
-  clearedKeys: Set<string>;
+  progress: CourseProgressState;
   onSelectLevel: (id: LevelId) => void;
   onSelectField: (id: FieldId) => void;
   onSelectStage: (id: StageId) => void;
-  onSelectDifficulty: (id: DifficultyId) => void;
+  onToggleUnlockAll: () => void;
+  onResetProgress: () => void;
   onBack: () => void;
 }
 
@@ -50,15 +51,17 @@ function StageDiagram({ stageId }: { stageId: StageId }) {
       </svg>
     );
   }
+  // pulley-tension
   return (
     <svg viewBox="0 0 180 96" className="stage-thumb" aria-hidden="true">
-      <line x1="12" y1="74" x2="168" y2="74" stroke="#94A3B8" strokeWidth="2" />
-      <line x1="18" y1="54" x2="162" y2="54" stroke="#A16207" strokeWidth="2.5" />
-      <rect x="68" y="40" width="44" height="24" rx="4" fill="#1E293B" />
-      <circle cx="78" cy="68" r="5" fill="#475569" />
-      <circle cx="102" cy="68" r="5" fill="#475569" />
-      <line x1="68" y1="52" x2="36" y2="52" stroke="#0891B2" strokeWidth="3" />
-      <line x1="112" y1="52" x2="152" y2="52" stroke="#0D9488" strokeWidth="3" />
+      <rect x="52" y="8" width="76" height="7" fill="#CBD5E1" stroke="#475569" strokeWidth="1.5" />
+      <line x1="90" y1="15" x2="90" y2="28" stroke="#334155" strokeWidth="2.5" />
+      <line x1="74" y1="28" x2="74" y2="54" stroke="#92400E" strokeWidth="2" />
+      <line x1="106" y1="28" x2="106" y2="66" stroke="#92400E" strokeWidth="2" />
+      <circle cx="90" cy="28" r="16" fill="#E2E8F0" stroke="#334155" strokeWidth="2" />
+      <circle cx="90" cy="28" r="3" fill="#1E293B" />
+      <rect x="61" y="54" width="26" height="20" rx="3" fill="#1E293B" />
+      <rect x="93" y="66" width="26" height="20" rx="3" fill="#0891B2" />
     </svg>
   );
 }
@@ -67,12 +70,12 @@ export const SelectionFlow: React.FC<SelectionFlowProps> = ({
   step,
   levelId,
   fieldId,
-  stageId,
-  clearedKeys,
+  progress,
   onSelectLevel,
   onSelectField,
   onSelectStage,
-  onSelectDifficulty,
+  onToggleUnlockAll,
+  onResetProgress,
   onBack,
 }) => {
   if (step === 'level') {
@@ -80,10 +83,10 @@ export const SelectionFlow: React.FC<SelectionFlowProps> = ({
       <main className="flow-container">
         <section className="hero-intro">
           <div className="step-kicker">STEP 1 / 4 — 学習レベル選択</div>
-          <h1>見て、描いて、動かして確かめる物理実験室</h1>
+          <h1>高校物理・力学を2D実験コースで攻略しよう</h1>
           <p className="hero-lead">
-            難しい計算ではなく、矢印の作図や関係式の組み立てを<strong>そのまま2D物理シミュレーションで実行</strong>します。
-            誤った仮説でもそのまま動かせるので、「なぜズレたか」を目で見て納得できます。
+            選択・数値入力・力の向き全指定・関係式構築・条件検証の5形式で、<strong>プレイヤーの入力をそのまま2Dシミュレーションへ反映</strong>します。
+            コースをクリアして次のコースを解放しましょう。
           </p>
         </section>
 
@@ -100,7 +103,7 @@ export const SelectionFlow: React.FC<SelectionFlowProps> = ({
               <div className="card-top-row">
                 <h2>{lv.label}</h2>
                 {lv.available ? (
-                  <span className="status-tag active">MVP実装済み</span>
+                  <span className="status-tag active">MVP対象</span>
                 ) : (
                   <span className="status-tag soon">準備中（MVP対象外）</span>
                 )}
@@ -126,7 +129,7 @@ export const SelectionFlow: React.FC<SelectionFlowProps> = ({
           <div className="step-kicker">STEP 2 / 4 — 分野選択（{levelLabel}）</div>
           <h1>実験する物理分野を選ぼう</h1>
           <p className="hero-lead">
-            MVPでは「力学」の3テーマをフル実装しています。他分野も同一のデータ構造で順次追加できる設計です。
+            MVPでは高校物理の「力学」3ステージ（全8コース）を実装しています。他分野は準備中です。
           </p>
         </div>
 
@@ -170,17 +173,15 @@ export const SelectionFlow: React.FC<SelectionFlowProps> = ({
             ← 分野選択へ戻る
           </button>
           <div className="step-kicker">STEP 3 / 4 — ステージ選択（力学）</div>
-          <h1>実験テーマを選ぼう</h1>
+          <h1>挑戦するステージを選ぼう</h1>
           <p className="hero-lead">
-            すべてのステージで「初級（予想）→ 中級（作図）→ 上級（式）→ 発展（条件探索）」の4段階に挑戦できます。
+            各ステージにコース進行マップがあります。Course 1 から順にクリアして次のコースを解放しましょう。
           </p>
         </div>
 
         <section className="card-grid cols-3" aria-label="力学ステージ一覧">
           {stages.map((st) => {
-            const clearedInStage = DIFFICULTIES.filter((d) =>
-              clearedKeys.has(`${st.id}:${d.id}`),
-            ).length;
+            const clearedCourses = st.courses.filter((c) => isCourseCleared(c.id, progress)).length;
             return (
               <button
                 key={st.id}
@@ -193,8 +194,12 @@ export const SelectionFlow: React.FC<SelectionFlowProps> = ({
                   <StageDiagram stageId={st.id} />
                 </div>
                 <div className="card-top-row">
-                  <h2>{st.title}</h2>
-                  <span className="stage-progress-badge">{clearedInStage} / 4 クリア</span>
+                  <h2>
+                    W{st.worldNumber}. {st.title}
+                  </h2>
+                  <span className="stage-progress-badge">
+                    {clearedCourses} / {st.courses.length} クリア
+                  </span>
                 </div>
                 <div className="card-subtitle">{st.subtitle}</div>
                 <p className="card-desc">{st.summary}</p>
@@ -205,58 +210,35 @@ export const SelectionFlow: React.FC<SelectionFlowProps> = ({
                     </span>
                   ))}
                 </div>
-                <span className="card-cta">難易度を選ぶ →</span>
+                <span className="card-cta">コースマップを開く →</span>
               </button>
             );
           })}
         </section>
-      </main>
-    );
-  }
 
-  if (step === 'difficulty' && stageId) {
-    const stage = getStageById(stageId);
-    return (
-      <main className="flow-container">
-        <div className="flow-header">
-          <button type="button" className="back-btn" onClick={onBack}>
-            ← ステージ選択へ戻る
-          </button>
-          <div className="step-kicker">STEP 4 / 4 — 難易度選択（{stage.title}）</div>
-          <h1>{stage.title}：挑戦する実験モードを選ぼう</h1>
-          <p className="hero-lead">{stage.summary}</p>
-        </div>
-
-        <section className="card-grid cols-2" aria-label="難易度一覧">
-          {DIFFICULTIES.map((diff) => {
-            const task = stage.tasks[diff.id];
-            const isCleared = clearedKeys.has(`${stage.id}:${diff.id}`);
-            return (
-              <button
-                key={diff.id}
-                type="button"
-                id={`select-difficulty-${diff.id}`}
-                className="select-card difficulty-card available"
-                onClick={() => onSelectDifficulty(diff.id)}
-              >
-                <div className="card-top-row">
-                  <div className="diff-title-group">
-                    <span
-                      className="diff-pill"
-                      style={{ backgroundColor: diff.accentColor }}
-                    >
-                      {diff.label}
-                    </span>
-                    <span className="diff-mode">{diff.modeName}</span>
-                  </div>
-                  {isCleared && <span className="status-tag cleared">クリア済 ✓</span>}
-                </div>
-                <h2>{task.title}</h2>
-                <p className="card-desc">{diff.description}</p>
-                <span className="card-cta">実験をはじめる →</span>
-              </button>
-            );
-          })}
+        <section className="debug-panel" aria-label="開発・確認用ツール">
+          <div className="debug-info">
+            <strong>開発・確認用デバッグ領域</strong>
+            <span>全コース解放の切り替えや保存進捗のリセットができます</span>
+          </div>
+          <div className="debug-actions">
+            <button
+              type="button"
+              id="btn-debug-unlock-all-stage"
+              className={`ctrl-btn ${progress.unlockAllDebug ? 'active' : ''}`}
+              onClick={onToggleUnlockAll}
+            >
+              {progress.unlockAllDebug ? '✓ 全コース解放: ON' : '全コース解放: OFF'}
+            </button>
+            <button
+              type="button"
+              id="btn-debug-reset-stage"
+              className="ctrl-btn danger"
+              onClick={onResetProgress}
+            >
+              ↺ 進捗リセット
+            </button>
+          </div>
         </section>
       </main>
     );

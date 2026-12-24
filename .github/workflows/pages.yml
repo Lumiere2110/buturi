@@ -25,6 +25,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
       # Lumiere Launcher がダウンロードできるよう、ビルド結果を build ブランチにも置く
       - name: Publish build branch
